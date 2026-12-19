@@ -15,12 +15,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Select Xcode 16
+      - name: Check Xcode Environment
         run: |
-          XCODE=$(ls -d /Applications/Xcode_16*.app /Applications/Xcode.app 2>/dev/null | head -n 1)
-          echo "Using Xcode: $XCODE"
-          sudo xcode-select -s "$XCODE"
+          xcode-select -p
           xcodebuild -version
+          ls -d /Applications/Xcode*.app
 
       - name: Build Unsigned IPA
         working-directory: ios/URHomeProxy
