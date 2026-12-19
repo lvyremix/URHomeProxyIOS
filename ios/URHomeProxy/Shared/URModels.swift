@@ -8,14 +8,99 @@ public struct CountryOption: Identifiable, Codable, Hashable, Sendable {
     public let chineseName: String
     public let providerCount: Int
     public let pinned: Bool
+    public let locationType: String
+    public let region: String?
+
+    public init(
+        locationId: String,
+        countryCode: String,
+        name: String,
+        chineseName: String,
+        providerCount: Int,
+        pinned: Bool,
+        locationType: String = "country",
+        region: String? = nil
+    ) {
+        self.locationId = locationId
+        self.countryCode = countryCode
+        self.name = name
+        self.chineseName = chineseName
+        self.providerCount = providerCount
+        self.pinned = pinned
+        self.locationType = locationType
+        self.region = region
+    }
 
     public var flag: String {
         CountryCatalog.flagEmoji(countryCode)
     }
 
     public var displayTitle: String {
-        "\(flag) \(chineseName) (\(countryCode)) · \(providerCount) 节点"
+        let typeTag: String
+        switch locationType {
+        case "region": typeTag = " [州/省]"
+        case "city": typeTag = " [城市]"
+        default: typeTag = ""
+        }
+        return "\(flag) \(chineseName)\(typeTag) · \(providerCount) 节点"
     }
+}
+
+public struct AccountBalance: Codable, Hashable, Sendable {
+    public let availableBytes: Int64
+    public let totalBytes: Int64
+    public let openTransferBytes: Int64
+    public let planLabel: String?
+}
+
+public struct AccountProfile: Identifiable, Codable, Hashable, Sendable {
+    public let id: String
+    public var name: String
+    public var authMode: String
+    public var token: String
+    public var seedPhrase: String?
+    public var planPro: Bool
+    public var balanceAvailableBytes: Int64?
+    public var balanceTotalBytes: Int64?
+
+    public init(
+        id: String = UUID().uuidString,
+        name: String,
+        authMode: String,
+        token: String,
+        seedPhrase: String? = nil,
+        planPro: Bool = false,
+        balanceAvailableBytes: Int64? = nil,
+        balanceTotalBytes: Int64? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.authMode = authMode
+        self.token = token
+        self.seedPhrase = seedPhrase
+        self.planPro = planPro
+        self.balanceAvailableBytes = balanceAvailableBytes
+        self.balanceTotalBytes = balanceTotalBytes
+    }
+}
+
+public struct FavoriteNode: Identifiable, Codable, Hashable, Sendable {
+    public var id: String { providerClientId }
+    public let providerClientId: String
+    public let countryLocationId: String
+    public let countryCode: String
+    public let countryName: String
+    public let region: String?
+    public let city: String?
+    public let isp: String?
+    public let asn: String?
+    public let lastIp: String
+    public let purityScore: Int
+    public let purityTier: String
+    public let isNative: Bool?
+    public let latencyMs: Double
+    public let speedKbps: Double?
+    public let savedAt: Date
 }
 
 public struct IspPreset: Identifiable, Hashable, Sendable {
@@ -89,6 +174,50 @@ public struct HuntConfig: Codable, Sendable {
     public var skipCached: Bool
     public var preferredIsp: String?
     public var proxyCheckApiKey: String?
+    public var minSpeedKbps: Int
+    public var proNativeLock: Bool
+
+    public init(
+        countryLocationId: String,
+        countryCode: String,
+        countryName: String,
+        mode: String,
+        requireResidential: Bool,
+        requireNative: Bool,
+        requireCleanBlacklist: Bool,
+        requireNotProxy: Bool,
+        fraudMax: Int,
+        latencyMaxMs: Int,
+        maxAttempts: Int,
+        warmupSeconds: Int,
+        confirmWaitSeconds: Int,
+        replaceExistingProxy: Bool,
+        skipCached: Bool,
+        preferredIsp: String?,
+        proxyCheckApiKey: String?,
+        minSpeedKbps: Int = 0,
+        proNativeLock: Bool = false
+    ) {
+        self.countryLocationId = countryLocationId
+        self.countryCode = countryCode
+        self.countryName = countryName
+        self.mode = mode
+        self.requireResidential = requireResidential
+        self.requireNative = requireNative
+        self.requireCleanBlacklist = requireCleanBlacklist
+        self.requireNotProxy = requireNotProxy
+        self.fraudMax = fraudMax
+        self.latencyMaxMs = latencyMaxMs
+        self.maxAttempts = maxAttempts
+        self.warmupSeconds = warmupSeconds
+        self.confirmWaitSeconds = confirmWaitSeconds
+        self.replaceExistingProxy = replaceExistingProxy
+        self.skipCached = skipCached
+        self.preferredIsp = preferredIsp
+        self.proxyCheckApiKey = proxyCheckApiKey
+        self.minSpeedKbps = minSpeedKbps
+        self.proNativeLock = proNativeLock
+    }
 
     public static func standard(country: CountryOption) -> HuntConfig {
         HuntConfig(
@@ -108,7 +237,9 @@ public struct HuntConfig: Codable, Sendable {
             replaceExistingProxy: true,
             skipCached: true,
             preferredIsp: nil,
-            proxyCheckApiKey: nil
+            proxyCheckApiKey: nil,
+            minSpeedKbps: 0,
+            proNativeLock: false
         )
     }
 }
@@ -133,7 +264,8 @@ public struct ExitDiagnostics: Codable, Hashable, Sendable {
     public let rdapPort43: String?
 }
 
-public struct LockedResidentialResult: Codable, Hashable, Sendable {
+public struct LockedResidentialResult: Identifiable, Codable, Hashable, Sendable {
+    public var id: String { "\(ip)-\(proxy.clientId)" }
     public let lockedAt: Date
     public let ip: String
     public let countryCode: String
@@ -144,11 +276,59 @@ public struct LockedResidentialResult: Codable, Hashable, Sendable {
     public let asn: String?
     public let latencyMs: Double
     public let purityScore: Int
+    public let purityTier: String
+    public let speedKbps: Double?
     public let isResidential: Bool
     public let isNative: Bool?
     public let singleExitProbes: String
     public let diagnostics: ExitDiagnostics
     public let proxy: ProxyEndpoint
+
+    public init(
+        lockedAt: Date,
+        ip: String,
+        countryCode: String,
+        countryName: String,
+        region: String?,
+        city: String?,
+        isp: String?,
+        asn: String?,
+        latencyMs: Double,
+        purityScore: Int,
+        purityTier: String? = nil,
+        speedKbps: Double? = nil,
+        isResidential: Bool,
+        isNative: Bool?,
+        singleExitProbes: String,
+        diagnostics: ExitDiagnostics,
+        proxy: ProxyEndpoint
+    ) {
+        self.lockedAt = lockedAt
+        self.ip = ip
+        self.countryCode = countryCode
+        self.countryName = countryName
+        self.region = region
+        self.city = city
+        self.isp = isp
+        self.asn = asn
+        self.latencyMs = latencyMs
+        self.purityScore = purityScore
+        self.purityTier = purityTier ?? Self.computePurityTier(score: purityScore, isResidential: isResidential)
+        self.speedKbps = speedKbps
+        self.isResidential = isResidential
+        self.isNative = isNative
+        self.singleExitProbes = singleExitProbes
+        self.diagnostics = diagnostics
+        self.proxy = proxy
+    }
+
+    public static func computePurityTier(score: Int, isResidential: Bool) -> String {
+        guard isResidential else { return "宽容级" }
+        if score >= 90 { return "💎 珍藏级家宽" }
+        if score >= 80 { return "✅ 优选级家宽" }
+        if score >= 65 { return "🏠 标准级家宽" }
+        return "宽容级"
+    }
 }
 
 public struct CachedProviderRecord: Codable, Sendable {
@@ -212,8 +392,24 @@ public enum IspCatalog {
         "leaseweb", "choopa", "colocrossing", "psychz", "quadranet",
         "alibaba", "tencent cloud", "huawei cloud", "baidu cloud",
         "dedicated", "server", "cloudflare", "fastly", "cdn",
-        "m247", "tzulo", "zenlayer", "datacamp", "cogent", "frantech", "buyvm"
+        "m247", "tzulo", "zenlayer", "datacamp", "cogent", "frantech", "buyvm",
+        "hurricane electric", "he.net", "equinix", "digital realty", "cogentco",
+        "zscaler", "packethub", "velia", "hostroyale", "hostinger", "contabo",
+        "ionos", "scaleway", "kamatera", "upcloud", "fly.io", "sharktech",
+        "teraswitch", "performive", "datapacket", "latitude.sh", "cherry servers"
     ]
+
+    public static let datacenterHotspotCities: Set<String> = [
+        "ashburn", "fremont", "secaucus", "clifton", "piscataway", "north bergen",
+        "manassas", "reston", "sterling", "santa clara", "council bluffs",
+        "the dalles", "hillsboro", "boardman", "quincy", "falkenstein",
+        "nuremberg", "gravelines", "roubaix", "strasbourg"
+    ]
+
+    public static func isDatacenterHotspot(city: String?) -> Bool {
+        guard let c = city?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !c.isEmpty else { return false }
+        return datacenterHotspotCities.contains(c)
+    }
 
     public static let homeBusinessAllowlist: [String] = [
         "cox", "comcast", "charter", "spectrum", "verizon", "at&t", "frontier",
@@ -309,6 +505,7 @@ public enum AppGroupConfig {
     public static let tunnelBundleId = "com.urhomeproxy.app.tunnel"
     private static let lockedResultKey = "urhomeproxy.locked_result"
     private static let providerCacheKey = "urhomeproxy.provider_cache"
+    private static let favoritesKey = "urhomeproxy.favorites"
 
     public static var sharedDefaults: UserDefaults {
         UserDefaults(suiteName: groupId) ?? .standard
@@ -350,5 +547,19 @@ public enum AppGroupConfig {
 
     public static func clearProviderCache() {
         sharedDefaults.removeObject(forKey: providerCacheKey)
+    }
+
+    public static func loadFavorites() -> [FavoriteNode] {
+        guard let data = sharedDefaults.data(forKey: favoritesKey),
+              let list = try? JSONDecoder().decode([FavoriteNode].self, from: data) else {
+            return []
+        }
+        return list
+    }
+
+    public static func saveFavorites(_ items: [FavoriteNode]) {
+        if let data = try? JSONEncoder().encode(Array(items.prefix(50))) {
+            sharedDefaults.set(data, forKey: favoritesKey)
+        }
     }
 }

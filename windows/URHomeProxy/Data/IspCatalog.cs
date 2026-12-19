@@ -12,8 +12,27 @@ public static class IspCatalog
         "leaseweb", "choopa", "colocrossing", "psychz", "quadranet",
         "alibaba", "tencent cloud", "huawei cloud", "baidu cloud",
         "dedicated", "server", "cloudflare", "fastly", "cdn",
-        "m247", "tzulo", "zenlayer", "datacamp", "cogent", "frantech", "buyvm"
+        "m247", "tzulo", "zenlayer", "datacamp", "cogent", "frantech", "buyvm",
+        "hurricane electric", "he.net", "equinix", "digital realty", "cogentco",
+        "zscaler", "packethub", "velia", "hostroyale", "hostinger", "contabo",
+        "ionos", "scaleway", "kamatera", "upcloud", "fly.io", "sharktech",
+        "teraswitch", "performive", "datapacket", "latitude.sh", "cherry servers"
     ];
+
+    public static readonly HashSet<string> DatacenterHotspotCities = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ashburn", "fremont", "secaucus", "clifton", "piscataway", "north bergen",
+        "manassas", "reston", "sterling", "santa clara", "council bluffs",
+        "the dalles", "hillsboro", "boardman", "quincy", "falkenstein",
+        "nuremberg", "gravelines", "roubaix", "strasbourg"
+    };
+
+    public static bool IsDatacenterHotspot(string? city, string? region)
+    {
+        if (!string.IsNullOrWhiteSpace(city) && DatacenterHotspotCities.Contains(city.Trim()))
+            return true;
+        return false;
+    }
 
     public static readonly HashSet<string> KnownDatacenterIps = new(StringComparer.OrdinalIgnoreCase)
     {

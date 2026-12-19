@@ -131,4 +131,31 @@ public sealed class DpapiSecretStore
     {
         try { if (File.Exists(_path)) File.Delete(_path); } catch { }
     }
+
+    public static void SaveObject<T>(string path, T obj)
+    {
+        var dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        var jsonBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(obj));
+        var protectedBytes = Protect(jsonBytes);
+        var tmp = path + ".tmp";
+        File.WriteAllBytes(tmp, protectedBytes);
+        File.Move(tmp, path, overwrite: true);
+    }
+
+    public static T? LoadObject<T>(string path) where T : class
+    {
+        if (!File.Exists(path)) return null;
+        try
+        {
+            var cipher = File.ReadAllBytes(path);
+            if (cipher.Length == 0) return null;
+            var plain = Unprotect(cipher);
+            return JsonSerializer.Deserialize<T>(Encoding.UTF8.GetString(plain));
+        }
+        catch
+        {
+            return null;
+        }
+    }
 }

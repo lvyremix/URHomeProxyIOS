@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -46,28 +47,33 @@ public static class Program
             .Replace('+', '-').Replace('/', '_').TrimEnd('=');
 
         var credStore = new DpapiSecretStore(Path.Combine(dataDir, "credentials.dpapi"));
-        var savedCreds = credStore.Load();
+        var accountsPath = Path.Combine(dataDir, "accounts.dpapi");
         var urClient = new URNetworkClient();
+        urClient.ConfigureBootstrapProxy(prefs.BootstrapProxyUrl);
+
         var analyzer = new ResidentialAnalyzer();
         var cache = new ProviderCache(Path.Combine(dataDir, "provider-cache.json"));
+        var favorites = new FavoriteStore(Path.Combine(dataDir, "favorites.json"));
         var router = new SplitRouter();
         router.Configure(prefs.RoutingMode, prefs.CustomBypassDomains);
         var localProxy = new LocalProxyServer(router);
+        localProxy.SetKillSwitchEnabled(prefs.KillSwitchEnabled);
         var sysProxy = new WindowsSystemProxy();
         var engine = new HuntEngine(urClient, analyzer, cache);
 
         var runtime = new AppRuntimeState(
             dataDir, prefsPath, prefs, apiToken,
-            credStore, savedCreds, urClient, analyzer, cache,
+            credStore, accountsPath, urClient, analyzer, cache, favorites,
             localProxy, sysProxy, engine);
 
         engine.OnLockedAsync = async (locked, req) =>
         {
+            runtime.RecordLockedResult(locked, req.CountryLocationId);
             if (req.AutoConnectProxy)
                 await runtime.ActivateLockedProxyAsync(locked, req.AutoEnableSystemProxy, forceTakeover: false);
         };
 
-        // Start background Exit IP Drift Watchdog
+        // Start background Exit IP Drift Watchdog (with Fail-Closed Kill Switch & Auto-Heal)
         using var appCts = new CancellationTokenSource();
         var watchdogTask = Task.Run(() => runtime.DriftWatchdogLoopAsync(appCts.Token));
 
@@ -78,7 +84,7 @@ public static class Program
 
         if (headless)
         {
-            Console.WriteLine($"URHomeProxy headless mode listening on {dashboardUrl}");
+            Console.WriteLine($"URHomeProxy v1.1.0 headless mode listening on {dashboardUrl}");
             Console.CancelKeyPress += (_, e) =>
             {
                 e.Cancel = true;
@@ -96,6 +102,8 @@ public static class Program
             {
                 if (engine.IsRunning)
                     return ("hunting", $"正在优选家宽 ({engine.Stats.Attempts})");
+                if (localProxy.IsKillSwitchTripped)
+                    return ("idle", "⚠ 防泄漏熔断中 · 等待自愈");
                 if (engine.LockedResult is { } r && localProxy.IsRunning)
                     return ("locked", $"已锁定 {r.CountryName} 家宽 {r.Ip}");
                 if (engine.LockedResult is { } r2)
@@ -167,18 +175,8 @@ public static class Program
             await next();
         });
 
-        // Main unified Desktop + Mobile PWA page
-        app.MapGet("/", (HttpContext ctx) =>
-        {
-            var html = IndexHtml.Render(rt.ApiToken, rt.Prefs.WebPort, rt.Prefs.ProxyPort);
-            return Results.Content(html, "text/html; charset=utf-8");
-        });
-
-        app.MapGet("/mobile", (HttpContext ctx) =>
-        {
-            var html = IndexHtml.Render(rt.ApiToken, rt.Prefs.WebPort, rt.Prefs.ProxyPort);
-            return Results.Content(html, "text/html; charset=utf-8");
-        });
+        app.MapGet("/", () => Results.Content(IndexHtml.Render(rt.ApiToken, rt.Prefs.WebPort, rt.Prefs.ProxyPort), "text/html; charset=utf-8"));
+        app.MapGet("/mobile", () => Results.Content(IndexHtml.Render(rt.ApiToken, rt.Prefs.WebPort, rt.Prefs.ProxyPort), "text/html; charset=utf-8"));
 
         app.MapGet("/manifest.webmanifest", () =>
         {
@@ -201,43 +199,18 @@ public static class Program
             var lanIp = GetPrimaryLanIp();
             var account = await rt.GetAccountInfoAsync(ct);
             var locked = rt.Engine.LockedResult;
-            var maskedLocked = locked is null
-                ? null
-                : new
-                {
-                    locked.Id,
-                    locked.LockedAt,
-                    locked.Ip,
-                    locked.CountryCode,
-                    locked.CountryName,
-                    locked.Region,
-                    locked.City,
-                    locked.Isp,
-                    locked.Org,
-                    locked.Asn,
-                    locked.LatencyMs,
-                    locked.PurityScore,
-                    locked.IsResidential,
-                    locked.IsNative,
-                    locked.SingleExitProbes,
-                    locked.Diagnostics,
-                    locked.Stages,
-                    proxy = new
-                    {
-                        locked.Proxy.ClientId,
-                        locked.Proxy.ProxyHost,
-                        locked.Proxy.HttpProxyPort,
-                        locked.Proxy.HttpsProxyPort,
-                        token_masked = locked.Proxy.MaskedToken
-                    }
-                };
+            var maskedPool = rt.GetPoolSnapshot().Select(MaskLocked).ToList();
 
             return Results.Json(new
             {
+                version = "1.1.0",
                 account,
+                accounts = rt.GetAccountSummaries(),
+                pool = maskedPool,
+                favorites_count = rt.Favorites.List().Count,
                 hunting = rt.Engine.IsRunning,
                 stats = rt.Engine.Stats,
-                locked = maskedLocked,
+                locked = locked is null ? null : MaskLocked(locked),
                 proxy_status = rt.LocalProxy.GetStatus(rt.SysProxy.IsEnabled),
                 preferences = rt.Prefs,
                 cache_count = rt.Cache.Count,
@@ -273,7 +246,20 @@ public static class Program
             }
         });
 
-        // ---- Auth ----
+        app.MapGet("/api/locations/search", async (string? q, CancellationToken ct) =>
+        {
+            try
+            {
+                var items = await rt.UrClient.SearchLocationsAsync(q ?? "", "speed", ct);
+                return Results.Json(new { locations = items }, JsonOpts);
+            }
+            catch (Exception ex)
+            {
+                return Results.Json(new { error = ex.Message }, statusCode: 502);
+            }
+        });
+
+        // ---- Auth & Multi-Account Pool ----
         app.MapPost("/api/auth/code-login", async (HttpRequest req, CancellationToken ct) =>
         {
             try
@@ -283,7 +269,7 @@ public static class Program
                     return Results.BadRequest(new { error = "请粘贴 URnetwork 授权码" });
 
                 var info = await rt.LoginWithAuthCodeAsync(body.AuthCode.Trim(), body.PersistAsApiKey, ct);
-                return Results.Json(new { ok = true, account = info }, JsonOpts);
+                return Results.Json(new { ok = true, account = info, accounts = rt.GetAccountSummaries() }, JsonOpts);
             }
             catch (Exception ex)
             {
@@ -300,7 +286,7 @@ public static class Program
                     return Results.BadRequest(new { error = "请输入 URnetwork API Key" });
 
                 var info = await rt.LoginWithApiKeyAsync(body.ApiKey.Trim(), body.Persist, ct);
-                return Results.Json(new { ok = true, account = info }, JsonOpts);
+                return Results.Json(new { ok = true, account = info, accounts = rt.GetAccountSummaries() }, JsonOpts);
             }
             catch (Exception ex)
             {
@@ -313,7 +299,7 @@ public static class Program
             try
             {
                 var info = await rt.LoginAsGuestAsync(ct);
-                return Results.Json(new { ok = true, account = info }, JsonOpts);
+                return Results.Json(new { ok = true, account = info, accounts = rt.GetAccountSummaries() }, JsonOpts);
             }
             catch (Exception ex)
             {
@@ -327,26 +313,124 @@ public static class Program
             return Results.Json(new { ok = true }, JsonOpts);
         });
 
+        app.MapGet("/api/accounts", () => Results.Json(new { accounts = rt.GetAccountSummaries() }, JsonOpts));
+
+        app.MapPost("/api/accounts/auto-create", async (CancellationToken ct) =>
+        {
+            try
+            {
+                var created = await rt.AutoCreateAndAddAccountAsync(ct);
+                return Results.Json(new { ok = true, created, accounts = rt.GetAccountSummaries() }, JsonOpts);
+            }
+            catch (Exception ex)
+            {
+                return Results.Json(new { error = ex.Message }, statusCode: 400);
+            }
+        });
+
+        app.MapPost("/api/accounts/select", async (HttpRequest req, CancellationToken ct) =>
+        {
+            var body = await req.ReadFromJsonAsync<SelectAccountDto>(ct);
+            if (body is null || string.IsNullOrWhiteSpace(body.Id))
+                return Results.BadRequest(new { error = "缺少账号 ID" });
+
+            var ok = await rt.SelectAccountAsync(body.Id, ct);
+            if (!ok) return Results.NotFound(new { error = "未找到指定账号" });
+            return Results.Json(new { ok = true, accounts = rt.GetAccountSummaries() }, JsonOpts);
+        });
+
+        app.MapDelete("/api/accounts/{id}", (string id) =>
+        {
+            var ok = rt.RemoveAccount(id);
+            return ok
+                ? Results.Json(new { ok = true, accounts = rt.GetAccountSummaries() }, JsonOpts)
+                : Results.NotFound(new { error = "未找到指定账号" });
+        });
+
+        app.MapPost("/api/accounts/balance", async (CancellationToken ct) =>
+        {
+            await rt.RefreshAllBalancesAsync(ct);
+            return Results.Json(new { ok = true, accounts = rt.GetAccountSummaries() }, JsonOpts);
+        });
+
+        // ---- Favorites (One-Click Reconnect) ----
+        app.MapGet("/api/favorites", () => Results.Json(new { favorites = rt.Favorites.List() }, JsonOpts));
+
+        app.MapPost("/api/favorites/reconnect", async (HttpRequest req, CancellationToken ct) =>
+        {
+            var body = await req.ReadFromJsonAsync<FavoriteReconnectDto>(ct);
+            if (body is null || string.IsNullOrWhiteSpace(body.ProviderClientId))
+                return Results.BadRequest(new { error = "缺少 provider_client_id" });
+
+            var acc = rt.GetCurrentAccount();
+            if (acc is null)
+                return Results.Json(new { error = "请先连接 URnetwork 账号" }, statusCode: 400);
+
+            var fav = rt.Favorites.Get(body.ProviderClientId);
+            if (fav is null)
+                return Results.NotFound(new { error = "收藏夹中未找到该节点" });
+
+            try
+            {
+                var locked = await rt.Engine.ReconnectFavoriteAsync(acc, fav, null, ct);
+                if (locked is null)
+                    return Results.Json(new { ok = false, error = "该收藏节点当前不可用或已变动，请尝试重新优选" }, statusCode: 409);
+
+                return Results.Json(new { ok = true, locked = MaskLocked(locked) }, JsonOpts);
+            }
+            catch (Exception ex)
+            {
+                return Results.Json(new { error = ex.Message }, statusCode: 500);
+            }
+        });
+
+        app.MapDelete("/api/favorites/{providerClientId}", (string providerClientId) =>
+        {
+            rt.Favorites.Remove(providerClientId);
+            return Results.Json(new { ok = true, favorites = rt.Favorites.List() }, JsonOpts);
+        });
+
+        // ---- Active Locked Pool ----
+        app.MapGet("/api/pool", () => Results.Json(new { pool = rt.GetPoolSnapshot().Select(MaskLocked).ToList() }, JsonOpts));
+
+        app.MapPost("/api/pool/activate/{id}", async (string id) =>
+        {
+            var node = rt.GetPoolNode(id);
+            if (node is null) return Results.NotFound(new { error = "节点池中未找到该节点" });
+            rt.Engine.SetLockedResult(node);
+            await rt.ActivateLockedProxyAsync(node, enableSystemProxy: rt.SysProxy.IsEnabled, forceTakeover: true);
+            return Results.Json(new { ok = true, locked = MaskLocked(node) }, JsonOpts);
+        });
+
+        app.MapDelete("/api/pool/{id}", (string id) =>
+        {
+            rt.RemovePoolNode(id);
+            return Results.Json(new { ok = true, pool = rt.GetPoolSnapshot().Select(MaskLocked).ToList() }, JsonOpts);
+        });
+
         // ---- Hunt & Inspect ----
         app.MapPost("/api/inspect", async (CancellationToken ct) =>
         {
-            var token = rt.GetActiveToken();
-            if (string.IsNullOrEmpty(token))
+            var acc = rt.GetCurrentAccount();
+            if (acc is null)
                 return Results.Json(new { error = "请先连接 URnetwork 账号" }, statusCode: 400);
 
             try
             {
-                var result = await rt.Engine.InspectActiveProxyAsync(token, new HuntRequest
+                var result = await rt.Engine.InspectActiveProxyAsync(acc.Token, new HuntRequest
                 {
                     CountryCode = "",
                     RequireResidential = true,
                     ProxyCheckApiKey = rt.Prefs.ProxyCheckApiKey
-                }, ct);
+                }, acc.Id, acc.Name, ct);
                 if (result is null)
                     return Results.Json(new { found = false, message = "当前账号没有活跃代理，请直接选择国家开始优选" }, JsonOpts);
 
                 if (result.Value.Eval.Passed && rt.Engine.LockedResult is not null)
+                {
+                    rt.RecordLockedResult(rt.Engine.LockedResult, "");
                     await rt.ActivateLockedProxyAsync(rt.Engine.LockedResult, enableSystemProxy: false, forceTakeover: false);
+                }
 
                 return Results.Json(new { found = true, passed = result.Value.Eval.Passed, eval = result.Value.Eval }, JsonOpts);
             }
@@ -358,16 +442,20 @@ public static class Program
 
         app.MapPost("/api/hunt/start", async (HttpRequest req, CancellationToken ct) =>
         {
-            var token = rt.GetActiveToken();
-            if (string.IsNullOrEmpty(token))
-                return Results.Json(new { error = "请先连接 URnetwork 账号（授权码或 API Key）" }, statusCode: 400);
+            var accounts = rt.GetAccountsSnapshot();
+            if (accounts.Count == 0)
+                return Results.Json(new { error = "请先连接 URnetwork 账号（授权码、API Key 或一键生成免费小号）" }, statusCode: 400);
 
             try
             {
                 var huntReq = await req.ReadFromJsonAsync<HuntRequest>(ct) ?? new HuntRequest();
                 if (string.IsNullOrWhiteSpace(huntReq.ProxyCheckApiKey))
                     huntReq.ProxyCheckApiKey = rt.Prefs.ProxyCheckApiKey;
-                await rt.Engine.StartHuntAsync(token, rt.CurrentCreds?.PlanPro == true, huntReq);
+
+                // Put currently selected account first
+                var currentId = rt.GetCurrentAccount()?.Id;
+                var ordered = accounts.OrderByDescending(a => a.Id == currentId).ToList();
+                await rt.Engine.StartHuntWithAccountsAsync(ordered, huntReq);
                 return Results.Json(new { ok = true }, JsonOpts);
             }
             catch (Exception ex)
@@ -385,11 +473,41 @@ public static class Program
         app.MapPost("/api/cache/clear", () =>
         {
             rt.Cache.Clear();
-            rt.Engine.Emit("info", "info", "已清空节点历史缓存");
+            rt.Engine.Emit("info", "info", "已清空节点历史缓存（收藏夹不受影响）");
             return Results.Json(new { ok = true }, JsonOpts);
         });
 
-        // ---- Local Proxy & System Proxy ----
+        // ---- Local Proxy, Kill Switch, Speedtest & System Proxy ----
+        app.MapPost("/api/proxy/speedtest", async (CancellationToken ct) =>
+        {
+            var locked = rt.Engine.LockedResult;
+            if (locked is null)
+                return Results.Json(new { error = "尚未锁定家宽节点" }, statusCode: 400);
+
+            rt.Engine.Emit("info", "info", $"正在对锁定家宽 {locked.Ip} 进行真实下载吞吐测速…");
+            var kbps = await rt.Analyzer.MeasureDownloadSpeedAsync(locked.Proxy, ct);
+            if (!kbps.HasValue)
+            {
+                rt.Engine.Emit("warn", "warn", "测速节点暂时无响应或超时");
+                return Results.Json(new { ok = false, error = "测速失败或超时" }, statusCode: 502);
+            }
+
+            var updated = locked with { SpeedKbps = kbps.Value };
+            rt.Engine.SetLockedResult(updated);
+            rt.UpdatePoolNode(updated);
+            var mbps = Math.Round(kbps.Value * 8.0 / 1000.0, 2);
+            rt.Engine.Emit("proxy", "ok", $"⚡ 测速完成：{locked.Ip} 下载速率 {kbps.Value:F0} KB/s ({mbps:F2} Mbps)");
+            return Results.Json(new { ok = true, speed_kbps = kbps.Value, speed_mbps = mbps }, JsonOpts);
+        });
+
+        app.MapPost("/api/proxy/killswitch/reset", () =>
+        {
+            rt.LocalProxy.ResetKillSwitch();
+            rt.LocalProxy.SetDriftStatus("locked");
+            rt.Engine.Emit("proxy", "ok", "已手动解除防泄漏熔断，恢复本地代理转发");
+            return Results.Json(new { ok = true, status = rt.LocalProxy.GetStatus(rt.SysProxy.IsEnabled) }, JsonOpts);
+        });
+
         app.MapPost("/api/proxy/connect", async (HttpRequest req) =>
         {
             var locked = rt.Engine.LockedResult;
@@ -459,8 +577,13 @@ public static class Program
             rt.Prefs.DriftWatchdogEnabled = updated.DriftWatchdogEnabled;
             rt.Prefs.DriftCheckIntervalSec = Math.Clamp(updated.DriftCheckIntervalSec, 30, 3600);
             rt.Prefs.ProxyCheckApiKey = string.IsNullOrWhiteSpace(updated.ProxyCheckApiKey) ? null : updated.ProxyCheckApiKey.Trim();
+            rt.Prefs.KillSwitchEnabled = updated.KillSwitchEnabled;
+            rt.Prefs.AutoHealEnabled = updated.AutoHealEnabled;
+            rt.Prefs.BootstrapProxyUrl = string.IsNullOrWhiteSpace(updated.BootstrapProxyUrl) ? null : updated.BootstrapProxyUrl.Trim();
 
             rt.LocalProxy.Router.Configure(rt.Prefs.RoutingMode, rt.Prefs.CustomBypassDomains);
+            rt.LocalProxy.SetKillSwitchEnabled(rt.Prefs.KillSwitchEnabled);
+            rt.UrClient.ConfigureBootstrapProxy(rt.Prefs.BootstrapProxyUrl);
             SavePreferences(rt.PrefsPath, rt.Prefs);
 
             if (needRestartProxy)
@@ -472,17 +595,25 @@ public static class Program
             }
 
             rt.Engine.Emit("info", "info",
-                $"代理设置已保存（端口 {rt.Prefs.ProxyPort}，模式 {(rt.Prefs.RoutingMode == "global" ? "全局家宽" : "智能分流")}，局域网共享 {(rt.Prefs.LanShare ? "开" : "关")}）");
+                $"代理设置已保存（端口 {rt.Prefs.ProxyPort}，模式 {(rt.Prefs.RoutingMode == "global" ? "全局家宽" : "智能分流")}，防泄漏 {(rt.Prefs.KillSwitchEnabled ? "开" : "关")}，自动自愈 {(rt.Prefs.AutoHealEnabled ? "开" : "关")}）");
             return Results.Json(new { ok = true, preferences = rt.Prefs, status = rt.LocalProxy.GetStatus(rt.SysProxy.IsEnabled) }, JsonOpts);
         });
 
-        // ---- Exports & iOS Subscription / Profile Endpoints ----
+        // ---- Exports & Multi-Node Aggregate Subscriptions ----
         app.MapGet("/api/export", () =>
         {
-            var locked = rt.Engine.LockedResult;
+            var pool = rt.GetPoolSnapshot();
+            var locked = rt.Engine.LockedResult ?? pool.FirstOrDefault();
             if (locked is null) return Results.Json(new { error = "当前没有已锁定的家宽节点" }, statusCode: 404);
             var lanIp = GetPrimaryLanIp();
-            return Results.Json(ProxyExporters.BuildAllExports(locked, lanIp, rt.Prefs.ProxyPort), JsonOpts);
+            var exports = ProxyExporters.BuildAllExports(locked, lanIp, rt.Prefs.ProxyPort);
+            if (pool.Count > 1)
+            {
+                exports["clash_yaml"] = ProxyExporters.BuildClashYaml(pool);
+                exports["surge_conf"] = ProxyExporters.BuildSurgeConf(pool);
+                exports["singbox_json"] = ProxyExporters.BuildSingBoxJson(pool);
+            }
+            return Results.Json(exports, JsonOpts);
         });
 
         app.MapGet("/sub/{subToken}/{fileName}", (string subToken, string fileName) =>
@@ -497,18 +628,20 @@ public static class Program
                 return Results.Content(pac, "application/x-ns-proxy-autoconfig; charset=utf-8");
             }
 
-            var locked = rt.Engine.LockedResult;
+            var pool = rt.GetPoolSnapshot();
+            var locked = rt.Engine.LockedResult ?? pool.FirstOrDefault();
             if (locked is null)
                 return Results.NotFound("No residential IP locked yet");
+            var nodes = pool.Count > 0 ? pool : [locked];
 
             return fileName.ToLowerInvariant() switch
             {
-                "clash.yaml" => Results.Content(ProxyExporters.BuildClashYaml(locked), "text/yaml; charset=utf-8"),
-                "shadowrocket.txt" => Results.Content(ProxyExporters.BuildBase64Subscription(locked), "text/plain; charset=utf-8"),
-                "surge.conf" => Results.Content(ProxyExporters.BuildSurgeConf(locked), "text/plain; charset=utf-8"),
-                "loon.conf" => Results.Content(ProxyExporters.FormatLoonLine(locked), "text/plain; charset=utf-8"),
-                "qx.conf" => Results.Content(ProxyExporters.FormatQuantumultXLine(locked), "text/plain; charset=utf-8"),
-                "singbox.json" => Results.Content(ProxyExporters.BuildSingBoxJson(locked), "application/json; charset=utf-8"),
+                "clash.yaml" => Results.Content(ProxyExporters.BuildClashYaml(nodes), "text/yaml; charset=utf-8"),
+                "shadowrocket.txt" => Results.Content(ProxyExporters.BuildBase64Subscription(nodes), "text/plain; charset=utf-8"),
+                "surge.conf" => Results.Content(ProxyExporters.BuildSurgeConf(nodes), "text/plain; charset=utf-8"),
+                "loon.conf" => Results.Content(string.Join("\n", nodes.Select(ProxyExporters.FormatLoonLine)), "text/plain; charset=utf-8"),
+                "qx.conf" => Results.Content(string.Join("\n", nodes.Select(ProxyExporters.FormatQuantumultXLine)), "text/plain; charset=utf-8"),
+                "singbox.json" => Results.Content(ProxyExporters.BuildSingBoxJson(nodes), "application/json; charset=utf-8"),
                 "profile.mobileconfig" => Results.File(
                     Encoding.UTF8.GetBytes(ProxyExporters.BuildAppleMobileConfig(
                         $"http://{lanIp}:{rt.Prefs.WebPort}/sub/{rt.ApiToken}/proxy.pac", locked)),
@@ -529,7 +662,6 @@ public static class Program
             var subId = rt.Engine.Subscribe(ev => channel.Writer.TryWrite(ev));
             try
             {
-                // Replay recent logs on initial connect
                 foreach (var old in rt.Engine.GetRecentEvents().TakeLast(40))
                 {
                     var line = $"data: {JsonSerializer.Serialize(old, JsonOpts)}\n\n";
@@ -566,6 +698,39 @@ public static class Program
 
         return app;
     }
+
+    private static object MaskLocked(LockedResidentialResult locked) => new
+    {
+        locked.Id,
+        locked.LockedAt,
+        locked.Ip,
+        locked.CountryCode,
+        locked.CountryName,
+        locked.Region,
+        locked.City,
+        locked.Isp,
+        locked.Org,
+        locked.Asn,
+        locked.LatencyMs,
+        locked.PurityScore,
+        locked.PurityTier,
+        locked.SpeedKbps,
+        locked.IsResidential,
+        locked.IsNative,
+        locked.SingleExitProbes,
+        locked.Diagnostics,
+        locked.Stages,
+        locked.AccountId,
+        locked.AccountName,
+        proxy = new
+        {
+            locked.Proxy.ClientId,
+            locked.Proxy.ProxyHost,
+            locked.Proxy.HttpProxyPort,
+            locked.Proxy.HttpsProxyPort,
+            token_masked = locked.Proxy.MaskedToken
+        }
+    };
 
     private static int? ParseIntArg(string[] args, string flag)
     {
@@ -621,6 +786,8 @@ public static class Program
 
     private sealed record CodeLoginDto(string AuthCode, bool PersistAsApiKey = true);
     private sealed record ApiKeyLoginDto(string ApiKey, bool Persist = true);
+    private sealed record SelectAccountDto(string Id);
+    private sealed record FavoriteReconnectDto(string ProviderClientId);
     private sealed record ProxyToggleDto(bool EnableSystemProxy = false, bool ForceTakeover = false);
     private sealed record SystemProxyDto(bool Enabled, bool ForceTakeover = false);
 }
@@ -632,22 +799,30 @@ internal sealed class AppRuntimeState
     public AppPreferences Prefs { get; }
     public string ApiToken { get; }
     public DpapiSecretStore CredStore { get; }
-    public SavedCredentials? CurrentCreds { get; private set; }
-    public bool PersistCredentials { get; private set; }
+    public string AccountsPath { get; }
+    public bool PersistCredentials { get; private set; } = true;
     public IURNetworkClient UrClient { get; }
     public IResidentialAnalyzer Analyzer { get; }
     public ProviderCache Cache { get; }
+    public FavoriteStore Favorites { get; }
     public LocalProxyServer LocalProxy { get; }
     public WindowsSystemProxy SysProxy { get; }
     public HuntEngine Engine { get; }
 
+    private readonly object _lock = new();
+    private readonly List<AccountPoolItem> _accounts = [];
+    private string? _currentAccountId;
+    private readonly ConcurrentDictionary<string, LockedResidentialResult> _lockedPool = new(StringComparer.OrdinalIgnoreCase);
+
     private List<CountryOption>? _locationsCache;
     private DateTimeOffset _locationsFetchedAt;
+    private int _consecutiveDriftFailures;
+    private bool _healingInProgress;
 
     public AppRuntimeState(
         string dataDir, string prefsPath, AppPreferences prefs, string apiToken,
-        DpapiSecretStore credStore, SavedCredentials? initialCreds,
-        IURNetworkClient urClient, IResidentialAnalyzer analyzer, ProviderCache cache,
+        DpapiSecretStore credStore, string accountsPath,
+        IURNetworkClient urClient, IResidentialAnalyzer analyzer, ProviderCache cache, FavoriteStore favorites,
         LocalProxyServer localProxy, WindowsSystemProxy sysProxy, HuntEngine engine)
     {
         DataDir = dataDir;
@@ -655,17 +830,136 @@ internal sealed class AppRuntimeState
         Prefs = prefs;
         ApiToken = apiToken;
         CredStore = credStore;
-        CurrentCreds = initialCreds;
-        PersistCredentials = initialCreds is not null;
+        AccountsPath = accountsPath;
         UrClient = urClient;
         Analyzer = analyzer;
         Cache = cache;
+        Favorites = favorites;
         LocalProxy = localProxy;
         SysProxy = sysProxy;
         Engine = engine;
+
+        LoadAccountsOrMigrate();
     }
 
-    public string? GetActiveToken() => string.IsNullOrWhiteSpace(CurrentCreds?.Token) ? null : CurrentCreds!.Token;
+    private void LoadAccountsOrMigrate()
+    {
+        var loaded = DpapiSecretStore.LoadObject<List<AccountPoolItem>>(AccountsPath);
+        if (loaded is { Count: > 0 })
+        {
+            _accounts.AddRange(loaded.Where(a => !string.IsNullOrWhiteSpace(a.Token)));
+            _currentAccountId = _accounts.FirstOrDefault()?.Id;
+            return;
+        }
+
+        // Smooth migration from v1.0.0 credentials.dpapi
+        var legacy = CredStore.Load();
+        if (legacy is not null && !string.IsNullOrWhiteSpace(legacy.Token))
+        {
+            var migrated = new AccountPoolItem
+            {
+                Name = legacy.NetworkName ?? legacy.EmailMasked ?? "主账号",
+                AuthMode = legacy.AuthMode,
+                Token = legacy.Token,
+                UpstreamSessionId = legacy.UpstreamSessionId,
+                EmailMasked = legacy.EmailMasked,
+                NetworkName = legacy.NetworkName,
+                PlanPro = legacy.PlanPro
+            };
+            _accounts.Add(migrated);
+            _currentAccountId = migrated.Id;
+            SaveAccounts();
+        }
+    }
+
+    private void SaveAccounts()
+    {
+        if (!PersistCredentials) return;
+        List<AccountPoolItem> snapshot;
+        lock (_lock) snapshot = _accounts.ToList();
+        DpapiSecretStore.SaveObject(AccountsPath, snapshot);
+    }
+
+    public AccountPoolItem? GetCurrentAccount()
+    {
+        lock (_lock)
+        {
+            if (_accounts.Count == 0) return null;
+            return _accounts.FirstOrDefault(a => a.Id == _currentAccountId) ?? _accounts[0];
+        }
+    }
+
+    public List<AccountPoolItem> GetAccountsSnapshot()
+    {
+        lock (_lock) return _accounts.ToList();
+    }
+
+    public List<AccountSummaryDto> GetAccountSummaries()
+    {
+        var currentId = GetCurrentAccount()?.Id;
+        var pool = _lockedPool.Values.ToList();
+        lock (_lock)
+        {
+            return _accounts.Select(a =>
+            {
+                var node = pool.FirstOrDefault(p => p.AccountId == a.Id);
+                return new AccountSummaryDto(
+                    a.Id, a.Name, a.AuthMode, a.EmailMasked, a.NetworkName,
+                    a.PlanPro, a.Id == currentId,
+                    a.BalanceAvailableBytes, a.BalanceTotalBytes,
+                    node?.Ip, node?.CountryName);
+            }).ToList();
+        }
+    }
+
+    public string? GetActiveToken() => GetCurrentAccount()?.Token;
+
+    public void RecordLockedResult(LockedResidentialResult locked, string locationId)
+    {
+        var key = !string.IsNullOrEmpty(locked.AccountId) ? locked.AccountId : locked.Id;
+        _lockedPool[key] = locked;
+
+        if (!string.IsNullOrWhiteSpace(locked.Proxy.ProviderClientId))
+        {
+            Favorites.Upsert(new FavoriteNode(
+                locked.Proxy.ProviderClientId,
+                string.IsNullOrWhiteSpace(locationId) ? (_locationsCache?.FirstOrDefault(c => c.CountryCode == locked.CountryCode)?.LocationId ?? "") : locationId,
+                locked.CountryCode,
+                locked.CountryName,
+                locked.Region,
+                locked.City,
+                locked.Isp,
+                locked.Asn,
+                locked.Ip,
+                locked.PurityScore,
+                locked.PurityTier,
+                locked.IsNative,
+                locked.LatencyMs,
+                locked.SpeedKbps,
+                DateTimeOffset.UtcNow));
+        }
+    }
+
+    public void UpdatePoolNode(LockedResidentialResult updated)
+    {
+        var key = !string.IsNullOrEmpty(updated.AccountId) ? updated.AccountId : updated.Id;
+        _lockedPool[key] = updated;
+    }
+
+    public List<LockedResidentialResult> GetPoolSnapshot() =>
+        _lockedPool.Values.OrderByDescending(x => x.LockedAt).ToList();
+
+    public LockedResidentialResult? GetPoolNode(string id) =>
+        _lockedPool.Values.FirstOrDefault(x => x.Id == id || x.AccountId == id);
+
+    public void RemovePoolNode(string id)
+    {
+        foreach (var kv in _lockedPool.ToList())
+        {
+            if (kv.Value.Id == id || kv.Key == id)
+                _lockedPool.TryRemove(kv.Key, out _);
+        }
+    }
 
     public async Task<List<CountryOption>> GetLocationsCachedAsync(CancellationToken ct)
     {
@@ -678,22 +972,50 @@ internal sealed class AppRuntimeState
 
     public async Task<AccountInfo> GetAccountInfoAsync(CancellationToken ct)
     {
-        if (CurrentCreds is null || string.IsNullOrEmpty(CurrentCreds.Token))
-            return new AccountInfo(false, "none", null, null, false, 1, 0, false);
+        var cur = GetCurrentAccount();
+        if (cur is null || string.IsNullOrEmpty(cur.Token))
+            return new AccountInfo(false, "none", null, null, false, 1, 0, false, null, null, 0);
 
         var activeCount = 0;
-        var pro = CurrentCreds.PlanPro;
+        var pro = cur.PlanPro;
         try
         {
-            var (proxies, planPro) = await UrClient.ListProxiesAsync(CurrentCreds.Token, ct);
+            var (proxies, planPro) = await UrClient.ListProxiesAsync(cur.Token, ct);
             activeCount = proxies.Count;
             pro = planPro;
-            CurrentCreds.PlanPro = pro;
+            cur.PlanPro = pro;
         }
         catch { }
 
-        return new AccountInfo(true, CurrentCreds.AuthMode, CurrentCreds.EmailMasked,
-            CurrentCreds.NetworkName, pro, pro ? 20 : 1, activeCount, PersistCredentials);
+        if (!cur.BalanceAvailableBytes.HasValue)
+        {
+            var bal = await UrClient.GetBalanceAsync(cur.Token, ct);
+            if (bal is not null)
+            {
+                cur.BalanceAvailableBytes = bal.AvailableBytes;
+                cur.BalanceTotalBytes = bal.TotalBytes;
+            }
+        }
+
+        return new AccountInfo(
+            true, cur.AuthMode, cur.EmailMasked, cur.NetworkName,
+            pro, pro ? 20 : 1, activeCount, PersistCredentials,
+            cur.BalanceAvailableBytes, cur.BalanceTotalBytes, GetAccountsSnapshot().Count);
+    }
+
+    public async Task RefreshAllBalancesAsync(CancellationToken ct)
+    {
+        var snap = GetAccountsSnapshot();
+        foreach (var acc in snap)
+        {
+            var bal = await UrClient.GetBalanceAsync(acc.Token, ct);
+            if (bal is not null)
+            {
+                acc.BalanceAvailableBytes = bal.AvailableBytes;
+                acc.BalanceTotalBytes = bal.TotalBytes;
+            }
+        }
+        SaveAccounts();
     }
 
     public async Task<AccountInfo> LoginWithAuthCodeAsync(string authCode, bool persistAsApiKey, CancellationToken ct)
@@ -708,51 +1030,127 @@ internal sealed class AppRuntimeState
             {
                 finalToken = await UrClient.CreateApiKeyAsync(jwt, "URHomeProxy-Win", ct);
                 authMode = "api_key";
-                // Revoke temporary JWT session since we have a dedicated API Key
                 _ = UrClient.RevokeSessionAsync(jwt, sessionId, CancellationToken.None);
                 sessionId = null;
             }
-            catch
-            {
-                // Fall back to JWT if account reached API key limit
-            }
+            catch { }
         }
 
-        return await FinalizeLoginAsync(finalToken, authMode, sessionId, persistAsApiKey, ct);
+        return await FinalizeLoginAsync(finalToken, authMode, sessionId, null, persistAsApiKey, ct);
     }
 
     public Task<AccountInfo> LoginWithApiKeyAsync(string apiKey, bool persist, CancellationToken ct) =>
-        FinalizeLoginAsync(apiKey, "api_key", null, persist, ct);
+        FinalizeLoginAsync(apiKey, "api_key", null, null, persist, ct);
 
     public async Task<AccountInfo> LoginAsGuestAsync(CancellationToken ct)
     {
         var jwt = await UrClient.CreateGuestJwtAsync(ct);
-        return await FinalizeLoginAsync(jwt, "guest", null, persist: true, ct);
+        return await FinalizeLoginAsync(jwt, "guest", null, null, persist: true, ct);
     }
 
-    private async Task<AccountInfo> FinalizeLoginAsync(string token, string mode, string? sessionId, bool persist, CancellationToken ct)
+    public async Task<AccountSummaryDto> AutoCreateAndAddAccountAsync(CancellationToken ct)
+    {
+        var (tok, mode, netName, seed) = await UrClient.CreateAutoAccountAsync(ct);
+        var bal = await UrClient.GetBalanceAsync(tok, ct);
+        var item = new AccountPoolItem
+        {
+            Name = netName,
+            AuthMode = mode,
+            Token = tok,
+            SeedPhrase = seed,
+            NetworkName = netName,
+            PlanPro = false,
+            BalanceAvailableBytes = bal?.AvailableBytes,
+            BalanceTotalBytes = bal?.TotalBytes
+        };
+
+        lock (_lock)
+        {
+            _accounts.Insert(0, item);
+            _currentAccountId = item.Id;
+        }
+        SaveAccounts();
+        Engine.Emit("auth", "ok", $"✨ 已自动生成免费账号：{netName}（已入池，可多号并发加速抽卡或同时锁多国）");
+        return GetAccountSummaries().First(a => a.Id == item.Id);
+    }
+
+    public async Task<bool> SelectAccountAsync(string id, CancellationToken ct)
+    {
+        AccountPoolItem? found;
+        lock (_lock)
+        {
+            found = _accounts.FirstOrDefault(a => a.Id == id);
+            if (found is null) return false;
+            _currentAccountId = found.Id;
+        }
+        var bal = await UrClient.GetBalanceAsync(found.Token, ct);
+        if (bal is not null)
+        {
+            found.BalanceAvailableBytes = bal.AvailableBytes;
+            found.BalanceTotalBytes = bal.TotalBytes;
+            SaveAccounts();
+        }
+        Engine.Emit("auth", "info", $"已切换当前主账号为：{found.Name}");
+        return true;
+    }
+
+    public bool RemoveAccount(string id)
+    {
+        bool removed;
+        lock (_lock)
+        {
+            removed = _accounts.RemoveAll(a => a.Id == id) > 0;
+            if (_currentAccountId == id)
+                _currentAccountId = _accounts.FirstOrDefault()?.Id;
+        }
+        _lockedPool.TryRemove(id, out _);
+        if (removed)
+        {
+            SaveAccounts();
+            Engine.Emit("auth", "info", "已从账号池移除指定账号");
+        }
+        return removed;
+    }
+
+    private async Task<AccountInfo> FinalizeLoginAsync(string token, string mode, string? sessionId, string? seed, bool persist, CancellationToken ct)
     {
         string? email = null, netName = null;
         try { (email, netName) = await UrClient.GetUserAsync(token, ct); } catch { }
         var (proxies, planPro) = await UrClient.ListProxiesAsync(token, ct);
+        var bal = await UrClient.GetBalanceAsync(token, ct);
 
-        var creds = new SavedCredentials
+        var item = new AccountPoolItem
         {
+            Name = netName ?? MaskEmail(email) ?? $"账号-{_accounts.Count + 1}",
             AuthMode = mode,
             Token = token,
             UpstreamSessionId = sessionId,
+            SeedPhrase = seed,
             EmailMasked = MaskEmail(email),
             NetworkName = netName,
-            PlanPro = planPro
+            PlanPro = planPro,
+            BalanceAvailableBytes = bal?.AvailableBytes,
+            BalanceTotalBytes = bal?.TotalBytes
         };
 
-        CurrentCreds = creds;
         PersistCredentials = persist;
-        if (persist) CredStore.Save(creds);
-        else CredStore.Clear();
+        lock (_lock)
+        {
+            _accounts.RemoveAll(a => string.Equals(a.Token, token, StringComparison.Ordinal));
+            _accounts.Insert(0, item);
+            _currentAccountId = item.Id;
+        }
 
-        Engine.Emit("auth", "ok", $"已连接 URnetwork 账号（{creds.EmailMasked ?? creds.NetworkName ?? mode}，{(planPro ? "Pro 20 槽位" : "免费版 1 槽位")}）");
-        return new AccountInfo(true, mode, creds.EmailMasked, creds.NetworkName, planPro, planPro ? 20 : 1, proxies.Count, persist);
+        if (persist) SaveAccounts();
+        else
+        {
+            CredStore.Clear();
+            try { if (File.Exists(AccountsPath)) File.Delete(AccountsPath); } catch { }
+        }
+
+        Engine.Emit("auth", "ok", $"已连接 URnetwork 账号（{item.Name}，{(planPro ? "Pro 20 槽位" : "免费版 1 槽位")}，当前账号池 {_accounts.Count} 个）");
+        return new AccountInfo(true, mode, item.EmailMasked, item.NetworkName, planPro, planPro ? 20 : 1, proxies.Count, persist,
+            item.BalanceAvailableBytes, item.BalanceTotalBytes, _accounts.Count);
     }
 
     public async Task LogoutAsync(CancellationToken ct)
@@ -761,29 +1159,36 @@ internal sealed class AppRuntimeState
         SysProxy.Disable();
         await LocalProxy.StopAsync();
 
-        if (CurrentCreds is { AuthMode: "jwt", Token: not "" })
-            await UrClient.RevokeSessionAsync(CurrentCreds.Token, CurrentCreds.UpstreamSessionId, ct);
+        var cur = GetCurrentAccount();
+        if (cur is { AuthMode: "jwt", Token: not "" })
+            await UrClient.RevokeSessionAsync(cur.Token, cur.UpstreamSessionId, ct);
 
-        CurrentCreds = null;
-        PersistCredentials = false;
+        lock (_lock)
+        {
+            _accounts.Clear();
+            _currentAccountId = null;
+        }
+        _lockedPool.Clear();
         CredStore.Clear();
+        try { if (File.Exists(AccountsPath)) File.Delete(AccountsPath); } catch { }
         Engine.SetLockedResult(null);
-        Engine.Emit("auth", "info", "已安全退出账号并清除本地凭据");
+        Engine.Emit("auth", "info", "已安全退出全部账号并清除本地加密凭据");
     }
 
     public async Task ActivateLockedProxyAsync(LockedResidentialResult locked, bool enableSystemProxy, bool forceTakeover)
     {
+        _consecutiveDriftFailures = 0;
         LocalProxy.SetUpstream(locked.Proxy, locked.Ip, locked.CountryName);
         await LocalProxy.StartAsync(Prefs.ProxyPort, Prefs.LanShare);
         Engine.Emit("proxy", "ok",
-            $"本地家宽代理已启动：{LocalProxy.BindAddress}:{LocalProxy.Port}（HTTP + SOCKS5）-> 锁定出口 {locked.Ip} ({locked.CountryName})");
+            $"本地家宽代理已启动：{LocalProxy.BindAddress}:{LocalProxy.Port}（HTTP + SOCKS5）-> 锁定出口 {locked.Ip} ({locked.CountryName} · {locked.PurityTier})");
 
         if (enableSystemProxy)
         {
             try
             {
                 SysProxy.Enable($"127.0.0.1:{LocalProxy.Port}", forceTakeover);
-                Engine.Emit("proxy", "ok", $"Windows 系统代理已自动接管 -> 127.0.0.1:{LocalProxy.Port}，现在浏览器流量已直通家宽！");
+                Engine.Emit("proxy", "ok", $"Windows 系统代理已自动接管 -> 127.0.0.1:{LocalProxy.Port}，浏览器流量已直通家宽！");
             }
             catch (Exception ex)
             {
@@ -800,29 +1205,113 @@ internal sealed class AppRuntimeState
             try { await Task.Delay(TimeSpan.FromSeconds(interval), ct); }
             catch { break; }
 
-            if (!Prefs.DriftWatchdogEnabled) continue;
+            if (!Prefs.DriftWatchdogEnabled || _healingInProgress) continue;
             var locked = Engine.LockedResult;
             if (locked is null || !LocalProxy.IsRunning || Engine.IsRunning) continue;
 
             try
             {
                 var (curIp, _) = await Analyzer.QuickExitProbeAsync(locked.Proxy, ct);
-                if (string.IsNullOrEmpty(curIp))
+                if (!string.IsNullOrEmpty(curIp) && string.Equals(curIp, locked.Ip, StringComparison.OrdinalIgnoreCase))
                 {
-                    LocalProxy.SetDriftStatus("offline");
-                    Engine.Emit("drift", "warn", $"出口巡检告警：家宽节点 {locked.Ip} 暂时无响应");
+                    _consecutiveDriftFailures = 0;
+                    LocalProxy.SetDriftStatus("locked");
+                    if (LocalProxy.IsKillSwitchTripped)
+                    {
+                        LocalProxy.ResetKillSwitch();
+                        Engine.Emit("drift", "ok", $"家宽出口 {locked.Ip} 已恢复，自动解除防泄漏熔断");
+                    }
+                    continue;
                 }
-                else if (!string.Equals(curIp, locked.Ip, StringComparison.OrdinalIgnoreCase))
+
+                // Double-confirm 5s later before tripping Kill Switch
+                await Task.Delay(TimeSpan.FromSeconds(5), ct);
+                var (curIp2, _) = await Analyzer.QuickExitProbeAsync(locked.Proxy, ct);
+                if (!string.IsNullOrEmpty(curIp2) && string.Equals(curIp2, locked.Ip, StringComparison.OrdinalIgnoreCase))
                 {
-                    LocalProxy.SetDriftStatus($"drifted:{curIp}");
-                    Engine.Emit("drift", "warn", $"出口漂移告警：原锁定 IP {locked.Ip} 已变为 {curIp}，建议重新优选！");
+                    _consecutiveDriftFailures = 0;
+                    continue;
+                }
+
+                _consecutiveDriftFailures++;
+                var issue = string.IsNullOrEmpty(curIp2) ? $"节点 {locked.Ip} 离线无响应" : $"出口漂移 {locked.Ip} -> {curIp2}";
+                LocalProxy.SetDriftStatus(string.IsNullOrEmpty(curIp2) ? "offline" : $"drifted:{curIp2}");
+
+                if (Prefs.KillSwitchEnabled)
+                {
+                    LocalProxy.TripKillSwitch(issue);
+                    Engine.Emit("drift", "error", $"🛡 防泄漏熔断已触发（{issue}）：已立即阻断本地代理，防止真实/机房 IP 泄漏！");
                 }
                 else
                 {
-                    LocalProxy.SetDriftStatus("locked");
+                    Engine.Emit("drift", "warn", $"出口巡检告警：{issue}");
+                }
+
+                if (Prefs.AutoHealEnabled && !Engine.IsRunning)
+                {
+                    _ = Task.Run(() => TryAutoHealAsync(locked, ct), ct);
                 }
             }
             catch { }
+        }
+    }
+
+    private async Task TryAutoHealAsync(LockedResidentialResult deadNode, CancellationToken ct)
+    {
+        if (_healingInProgress || Engine.IsRunning) return;
+        _healingInProgress = true;
+        try
+        {
+            var acc = GetAccountsSnapshot().FirstOrDefault(a => a.Id == deadNode.AccountId) ?? GetCurrentAccount();
+            if (acc is null) return;
+
+            var locId = _locationsCache?.FirstOrDefault(c => c.CountryCode == deadNode.CountryCode)?.LocationId ?? "";
+            if (!string.IsNullOrEmpty(deadNode.Proxy.ProviderClientId))
+            {
+                Engine.Emit("drift", "info", $"🔧 自动自愈：尝试重绑原家宽节点 {deadNode.Ip}…");
+                var fav = Favorites.Get(deadNode.Proxy.ProviderClientId) ?? new FavoriteNode(
+                    deadNode.Proxy.ProviderClientId, locId, deadNode.CountryCode, deadNode.CountryName,
+                    deadNode.Region, deadNode.City, deadNode.Isp, deadNode.Asn, deadNode.Ip,
+                    deadNode.PurityScore, deadNode.PurityTier, deadNode.IsNative, deadNode.LatencyMs, deadNode.SpeedKbps, DateTimeOffset.UtcNow);
+                var reconnected = await Engine.ReconnectFavoriteAsync(acc, fav, null, ct);
+                if (reconnected is not null) return;
+            }
+
+            if (string.IsNullOrEmpty(locId))
+            {
+                var locs = await GetLocationsCachedAsync(ct);
+                locId = locs.FirstOrDefault(c => c.CountryCode == deadNode.CountryCode)?.LocationId ?? "";
+            }
+            if (string.IsNullOrEmpty(locId)) return;
+
+            // Anti-downgrade purity cap based on previous locked node
+            var fraudCap = deadNode.PurityScore >= 90 ? 15 : deadNode.PurityScore >= 80 ? 22 : 35;
+            Engine.Emit("drift", "info", $"🔧 原节点离线，正在按 {deadNode.CountryName} 同档位 (风险 ≤{fraudCap}) 自动重筛新家宽…");
+            await Engine.StartHuntWithAccountsAsync([acc], new HuntRequest
+            {
+                CountryLocationId = locId,
+                CountryCode = deadNode.CountryCode,
+                CountryName = deadNode.CountryName,
+                Mode = "fixed",
+                RequireResidential = true,
+                RequireCleanBlacklist = true,
+                RequireNotProxy = true,
+                FraudMax = fraudCap,
+                MaxAttempts = 15,
+                WarmupSeconds = 4,
+                ConfirmWaitSec = 8,
+                AutoConnectProxy = true,
+                AutoEnableSystemProxy = SysProxy.IsEnabled,
+                ProxyCheckApiKey = Prefs.ProxyCheckApiKey
+            });
+        }
+        catch (Exception ex)
+        {
+            Engine.Emit("drift", "warn", $"自动自愈失败：{ex.Message}");
+        }
+        finally
+        {
+            _healingInProgress = false;
         }
     }
 
@@ -831,9 +1320,13 @@ internal sealed class AppRuntimeState
         await Engine.StopHuntAsync(GetActiveToken());
         SysProxy.Disable();
         await LocalProxy.StopAsync();
-        if (CurrentCreds is { AuthMode: "jwt" } && !PersistCredentials)
+        if (!PersistCredentials)
         {
-            try { await UrClient.RevokeSessionAsync(CurrentCreds.Token, CurrentCreds.UpstreamSessionId); } catch { }
+            var cur = GetCurrentAccount();
+            if (cur is { AuthMode: "jwt" })
+            {
+                try { await UrClient.RevokeSessionAsync(cur.Token, cur.UpstreamSessionId); } catch { }
+            }
         }
     }
 

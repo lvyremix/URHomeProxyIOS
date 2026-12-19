@@ -1,23 +1,29 @@
-# URHomeProxy · 全平台自动家宽优选与锁定代理（Windows + iOS 原生版）
+# URHomeProxy · 全平台自动家宽优选与锁定代理（v1.1.0）
 
-综合参考并融合了 [Muse-UR](https://github.com/a3974892-cmd/Muse-UR)、[urnetwork-desktop](https://github.com/kimlonger/urnetwork-desktop) 与 [urnetwork-reroll](https://github.com/giovannizhu/urnetwork-reroll) 三个项目的核心架构与优势，打造面向 **Windows 电脑** 与 **iPhone / iPad (iOS 原生 SwiftUI + VPN)** 的一站式**自动家宽筛选、单出口防漂移锁定与系统级代理**工具。
+综合参考并融合了 [Muse-UR](https://github.com/a3974892-cmd/Muse-UR)、[urnetwork-desktop](https://github.com/kimlonger/urnetwork-desktop)、[urnetwork-reroll](https://github.com/giovannizhu/urnetwork-reroll) 与社区最新实践（`urnetwork/server` 最新官方协议、`ur-proxy-switcher`、`free-home-line`），打造面向 **Windows 电脑** 与 **iPhone / iPad (iOS 原生 SwiftUI + VPN)** 的一站式**自动家宽筛选、单出口防漂移锁定、多账号并发与防泄漏系统级代理**工具。
 
 ---
 
-## 核心能力
+## v1.1.0 重大升级
 
-1. **国家与家宽运营商自由选择**
-   - 实时拉取 URnetwork 全部国家目录，内置中文国名、国旗与实时节点数，热门国家（美国、日本、韩国、新加坡、香港、台湾、英国、德国）置顶快选，支持指定主流家宽运营商（AT&T、Comcast、Spectrum、NTT、KDDI、KT、中华电信、HKT、Singtel、BT、Deutsche Telekom 等）。
-2. **五阶段自动家宽分析 & 单出口防漂移锁定**
-   - **Stage 1 · 5 探针单出口防漂移验证**：抢先发送 `Proxy-Authorization` 并发探测 5 个独立 IP 回显源，要求 ≥ 3/5 连通且返回 IP 100% 一致，测出真实 HTTPS 延迟。
-   - **Stage 2 · `ip-api.com` 快速预筛**：淘汰 `hosting=true`、`proxy=true`、30+ 云厂商/机房关键词、国家/运营商不符节点。
-   - **Stage 3 · `IPPure` 真家宽与原生验证**：经代理访问 `my.ippure.com/v1/info`，验证 `isResidential=true`、可选 `isBroadcast=false`（原生非广播）与风险分，并二次核对出口未漂移。
-   - **Stage 4 · `proxycheck.io` + `Scamalytics` + `RDAP` 联合体检**：支持 429 限流优雅降级、黑名单命中检测与 RIR 归属诊断。
-   - **Stage 5 · 锁定稳定性复测**：通过后等待确认期连测 3 次不漂移才最终锁定，同时支持 7 位前缀坏批次过滤与本地持久化缓存。
-   - **强锁定策略**：同时结合 `find-providers2` 固定提供商锁定（`client_id`）与 `performance_profile` 单出口窗口（`window_size = 1/1/1`）。
-3. **双端原生锁定并代理**
-   - **Windows 端（`dist/windows/URHomeProxy.exe`）**：.NET 10 零外部依赖原生程序，内置系统托盘、浅/深色控制台、**HTTP/HTTPS CONNECT + SOCKS5 混合本地代理**（默认 `127.0.0.1:18790`，自动注入上游鉴权无弹窗）、**`wininet.dll` 系统代理安全接管 + `--proxy-watch` 崩溃自动恢复**、智能分流/全局家宽切换、DPAPI 本地凭据加密与局域网共享。
-   - **iOS 端（方案 B：`ios/URHomeProxy/` + `dist/ios/`）**：纯 Swift 5.9 / SwiftUI / `Network.framework` / **`NEPacketTunnelProvider`** 原生 iOS 应用，内置无竞态回环鉴权探测桥（`LocalProxyBridge` + `URLSession`）、Keychain 加密、原生系统 VPN 隧道（仅监听 `127.0.0.1` 自动注入鉴权 + `NEProxySettings` 智能分流/全局家宽 + 实时隧道流量统计）、一键复测出口漂移，同时支持一键导出到小火箭 / Clash / Surge / Loon / Quantumult X，并附 **GitHub Actions `macos-15` 自动构建未签名 `.ipa` 工作流**。
+1. **彻底突破“IP 少”限制：流式无限翻页 + 全球州/省/城市精准选点**
+   - 移除旧版 600 / 1,000 节点翻页上限，候选池即将耗尽时自动携带 `exclude_client_ids` 向后流式翻页，可遍历全量在线池（如美国 `27,200+` 节点）。
+   - 新增接入 `POST /network/find-provider-locations`，支持直接搜索并锁定全球 **州/省/城市**（如 `California`、`Los Angeles`、`Tokyo`、`London`）。
+   - 自动降权机房重灾城市（Ashburn、Fremont、Secaucus 等）并扩充 20+ 云厂商/机房识别词，显著提升免费池一发命中率。
+2. **修复缓存误杀 + 家宽收藏夹（一键秒回连）**
+   - 修正旧版将已通过验证的真家宽当作已测节点跳过 14 天的问题；历史真家宽节点不再被跳过，反而自动置顶优先复用并写入**家宽收藏夹**，支持下次一键指定 `client_id` 秒级重连。
+3. **多账号池 + 一键建免费小号 + 多国聚合订阅 + 流量余额查询**
+   - 支持添加多个 URnetwork 账号（Windows 使用 DPAPI `accounts.dpapi` 加密，iOS 使用 Keychain 加密），支持**一键自动注册免费账号并换取长期 API Key**。
+   - 启用**多账号并发抽卡**突破单号 12 秒/次冷却限制，同时锁定多个国家的家宽节点，一键导出聚合 **Clash (`url-test` 自动优选) / Shadowrocket Base64 / Surge / Sing-box** 订阅。
+   - 接入 `GET /subscription/balance` 实时显示每个账号剩余可用流量额度。
+4. **防泄漏熔断（Kill Switch）+ 掉线自动自愈**
+   - 看门狗双次确认节点掉线或出口 IP 漂移时，立即触发 **Fail-Closed Kill Switch** 阻断本地代理（HTTP CONNECT / 明文 HTTP / SOCKS5 均返回 `503` 绝不直连泄漏；iOS 自动断开 VPN 隧道或拦截转发）。
+   - 支持后台自动自愈：优先重绑原 `provider_client_id`，失败则按原节点纯净度档位同国重筛。
+5. **检测严谨性加固 + 下载吞吐测速 + Pro 原生独占家宽锁 + 前置代理**
+   - 新增 `ipwho.is` 备援源，防止 `ip-api.com` 限流缺失运营商判断；要求至少 1 个住宅检测源返回 `ok`，杜绝全部超时时盲目放行。
+   - 新增真实下载测速（Cloudflare 512KB 测速源）与面板**「一键测速」**、**最低下载速率门槛**。
+   - 新增 **UR Pro 原生独占家宽硬件锁**（`unique_exit: true, exit_class: "residential", unique_exit_replace: "strict"`，非 Pro 或无供应时自动无缝回退枚举模式）。
+   - Windows 端新增**前置代理（Bootstrap Proxy）**设置，解决国内网络直连 `api.bringyour.com` 不稳问题。
 
 ---
 
@@ -26,13 +32,14 @@
 ```text
 ├── dist/
 │   ├── windows/
-│   │   ├── URHomeProxy.exe                    # 已编译 Windows x64 可执行程序（双击即用）
+│   │   ├── URHomeProxy.exe                    # 自包含单文件 Windows x64 程序（双击即用，Release 下载）
 │   │   └── 启动说明.txt
 │   └── ios/
+│       ├── URHomeProxy-iOS-unsigned.ipa       # GitHub Actions macOS-15 编译的未签名 .ipa 安装包
 │       ├── URHomeProxy-iOS-XcodeProject.zip   # 方案 B：完整原生 SwiftUI + VPN 工程压缩包
 │       ├── build-ios-ipa.sh                   # macOS 一键编译打包未签名 .ipa 脚本
-│       └── iOS构建与安装说明.md                # GitHub Actions 云构建 .ipa 与 Xcode 真机安装指南
-├── windows/                                   # .NET 10 Windows 源码与自动化测试
+│       └── iOS构建与安装说明.md                # 云构建 .ipa 与真机安装指南
+├── windows/                                   # .NET 10 Windows 源码与 17 项自动化测试
 ├── ios/URHomeProxy/                           # Swift 5.9 / SwiftUI / NEPacketTunnelProvider 源码
 └── .github/workflows/
     ├── build-windows.yml                      # Windows 自动测试与发布工作流
@@ -49,7 +56,7 @@
 ```
 
 ### iOS 端（生成 `.ipa`）
-- **无 Mac（推荐）**：推送仓库到 GitHub → **Actions → Build iOS IPA (Unsigned) → Run workflow** → 下载 `URHomeProxy-iOS-unsigned.ipa`（支持 TrollStore / AltStore / SideStore / Sideloadly）。
+- **无 Mac（推荐）**：直接下载 GitHub Release 中的 `URHomeProxy-iOS-unsigned.ipa`（支持 TrollStore / AltStore / SideStore / Sideloadly）。
 - **有 Mac**：解压 `dist/ios/URHomeProxy-iOS-XcodeProject.zip` 后执行 `./build-ios-ipa.sh`，或运行 `xcodegen generate && open URHomeProxy.xcodeproj`。
 
 ---

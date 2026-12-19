@@ -16,6 +16,32 @@ public struct ScreeningReport: Sendable {
     public let isNative: Bool?
     public let singleExitProbes: String
     public let diagnostics: ExitDiagnostics
+    public let speedKbps: Double?
+
+    public init(
+        passed: Bool, verdict: String, reason: String, ip: String?,
+        countryCode: String?, region: String?, city: String?, isp: String?,
+        asn: String?, latencyMs: Double, purityScore: Int, isResidential: Bool,
+        isNative: Bool?, singleExitProbes: String, diagnostics: ExitDiagnostics,
+        speedKbps: Double? = nil
+    ) {
+        self.passed = passed
+        self.verdict = verdict
+        self.reason = reason
+        self.ip = ip
+        self.countryCode = countryCode
+        self.region = region
+        self.city = city
+        self.isp = isp
+        self.asn = asn
+        self.latencyMs = latencyMs
+        self.purityScore = purityScore
+        self.isResidential = isResidential
+        self.isNative = isNative
+        self.singleExitProbes = singleExitProbes
+        self.diagnostics = diagnostics
+        self.speedKbps = speedKbps
+    }
 }
 
 public actor ResidentialScreener {
@@ -40,6 +66,16 @@ public actor ResidentialScreener {
             proxy: proxy, targetHost: "api.ipify.org", path: "/", timeoutSeconds: 8
         ), res.statusCode == 200 else { return nil }
         return Self.extractIp(res.body)
+    }
+
+    public func measureSpeed(proxy: ProxyEndpoint) async -> Double? {
+        guard let bridge = try? await LocalProxyBridge.start(upstream: proxy) else { return nil }
+        let session = bridge.makeURLSession(timeoutSeconds: 12.0)
+        defer {
+            session.invalidateAndCancel()
+            bridge.stop()
+        }
+        return await ProxyTunnelProbe.httpsDownloadBenchmark(via: session)
     }
 
     public func analyze(
@@ -141,7 +177,31 @@ public actor ResidentialScreener {
                 onStage?(StageOutcome(stage: "ipapi", status: "pass", summary: "\(countryCode ?? "-") · \(city ?? region ?? "-") · \(isp ?? "-")"))
             }
         } else {
-            onStage?(StageOutcome(stage: "ipapi", status: "degraded", summary: "ip-api 跳过"))
+            let ipWho = await checkIpWhoIs(ip: lockedIp)
+            if ipWho.ok {
+                countryCode = ipWho.countryCode
+                region = ipWho.region
+                city = ipWho.city
+                isp = ipWho.isp
+                asn = ipWho.asn
+                if config.requireResidential, let kw = IspCatalog.findDatacenterKeyword(isp: isp, org: ipWho.org, asn: asn) {
+                    onStage?(StageOutcome(stage: "ipapi", status: "fail", summary: "ipwho.is 识别机房关键词 [\(kw)]"))
+                    if !runAllDiagnostics { return failReport(verdict: "datacenter", reason: "运营商含机房关键词：\(kw)", ip: lockedIp, ms: avgMs, probes: probesTag) }
+                    failures.append(("datacenter", "运营商含机房关键词：\(kw)"))
+                } else if !config.countryCode.isEmpty, let cc = countryCode, cc.uppercased() != config.countryCode.uppercased() {
+                    onStage?(StageOutcome(stage: "ipapi", status: "fail", summary: "ipwho.is 国家不符：\(cc)"))
+                    if !runAllDiagnostics { return failReport(verdict: "country_mismatch", reason: "国家不符：\(cc)", ip: lockedIp, ms: avgMs, probes: probesTag) }
+                    failures.append(("country_mismatch", "国家不符：\(cc)"))
+                } else if !IspCatalog.matchesSelectedIsp(isp: isp, org: ipWho.org, asn: asn, selected: config.preferredIsp, countryCode: config.countryCode) {
+                    onStage?(StageOutcome(stage: "ipapi", status: "fail", summary: "ipwho.is 运营商不符：\(isp ?? "-")"))
+                    if !runAllDiagnostics { return failReport(verdict: "isp_mismatch", reason: "运营商不符：\(isp ?? "-")", ip: lockedIp, ms: avgMs, probes: probesTag) }
+                    failures.append(("isp_mismatch", "运营商不符"))
+                } else {
+                    onStage?(StageOutcome(stage: "ipapi", status: "pass", summary: "[ipwho.is 备援] \(countryCode ?? "-") · \(city ?? region ?? "-") · \(isp ?? "-")"))
+                }
+            } else {
+                onStage?(StageOutcome(stage: "ipapi", status: "degraded", summary: "ip-api 与 ipwho.is 跳过"))
+            }
         }
 
         // Stage 3: IPPure via shared proxiedSession (authentic residential + native broadcast + fraudScore)
@@ -251,17 +311,66 @@ public actor ResidentialScreener {
             )
         }
 
+        let anyResidentialDetectorOk = ipPure.ok || pc.ok || ipApi.ok
+        if config.requireResidential && !anyResidentialDetectorOk {
+            onStage?(StageOutcome(stage: "consensus", status: "fail", summary: "所有住宅检测源均失败/超时，拒绝盲目放行"))
+            return ScreeningReport(
+                passed: false, verdict: "detector_failed", reason: "所有住宅检测源均不可用，已拦截避免误放行机房 IP",
+                ip: lockedIp, countryCode: countryCode, region: region, city: city,
+                isp: isp, asn: asn, latencyMs: avgMs, purityScore: 0,
+                isResidential: false, isNative: nil, singleExitProbes: probesTag, diagnostics: diag
+            )
+        }
+
+        var speedKbps: Double? = nil
+        if !runAllDiagnostics && config.minSpeedKbps > 0 {
+            speedKbps = await ProxyTunnelProbe.httpsDownloadBenchmark(via: proxiedSession)
+            if let s = speedKbps, s >= Double(config.minSpeedKbps) {
+                onStage?(StageOutcome(stage: "speed", status: "pass", summary: "实测下载 \(Int(s)) KB/s ✓"))
+            } else {
+                let got = speedKbps.map { "\(Int($0)) KB/s" } ?? "超时"
+                onStage?(StageOutcome(stage: "speed", status: "fail", summary: "下载速率不达标：\(got)"))
+                return ScreeningReport(
+                    passed: false, verdict: "unstable", reason: "下载速率不达标：\(got)",
+                    ip: lockedIp, countryCode: countryCode, region: region, city: city,
+                    isp: isp, asn: asn, latencyMs: avgMs, purityScore: purity,
+                    isResidential: ipPure.isResidential == true, isNative: ipPure.isBroadcast.map { !$0 },
+                    singleExitProbes: probesTag, diagnostics: diag, speedKbps: speedKbps
+                )
+            }
+        }
+
         return ScreeningReport(
             passed: true, verdict: "qualified", reason: "家宽检测全部通过",
             ip: lockedIp, countryCode: countryCode ?? config.countryCode, region: region, city: city,
             isp: isp, asn: asn, latencyMs: avgMs, purityScore: purity,
-            isResidential: ipPure.isResidential == true || (ipApi.ok && ipApi.hosting == false),
+            isResidential: ipPure.isResidential == true || (pc.ok && pc.proxyFlag != "yes") || (ipApi.ok && ipApi.hosting == false),
             isNative: ipPure.isBroadcast.map { !$0 },
-            singleExitProbes: probesTag, diagnostics: diag
+            singleExitProbes: probesTag, diagnostics: diag, speedKbps: speedKbps
         )
     }
 
     // MARK: - Individual Detectors
+
+    private func checkIpWhoIs(ip: String) async -> (ok: Bool, countryCode: String?, region: String?, city: String?, isp: String?, org: String?, asn: String?) {
+        guard let url = URL(string: "https://ipwho.is/\(ip)"),
+              let (data, _) = try? await directSession.data(from: url),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (dict["success"] as? Bool) != false else {
+            return (false, nil, nil, nil, nil, nil, nil)
+        }
+        let conn = dict["connection"] as? [String: Any]
+        let asnStr = (conn?["asn"] as? Int).map { "AS\($0)" } ?? (conn?["asn"] as? String)
+        return (
+            true,
+            (dict["country_code"] as? String)?.uppercased(),
+            dict["region"] as? String,
+            dict["city"] as? String,
+            conn?["isp"] as? String,
+            conn?["org"] as? String,
+            asnStr
+        )
+    }
 
     private func checkIpApi(ip: String) async -> (ok: Bool, countryCode: String?, region: String?, city: String?, isp: String?, org: String?, asn: String?, hosting: Bool?, proxy: Bool?) {
         guard let url = URL(string: "http://ip-api.com/json/\(ip)?fields=status,countryCode,regionName,city,isp,org,as,hosting,proxy") else {

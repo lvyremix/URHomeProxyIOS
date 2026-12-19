@@ -104,11 +104,30 @@ public sealed class ProviderCache
         {
             if (_entries.TryGetValue(providerClientId, out var entry))
             {
-                if (entry.ExpiresAtUnix > now) return true;
-                _entries.Remove(providerClientId);
+                if (entry.ExpiresAtUnix <= now)
+                {
+                    _entries.Remove(providerClientId);
+                    return false;
+                }
+                // Never skip previously verified residential providers!
+                if (string.Equals(entry.Verdict, "qualified", StringComparison.OrdinalIgnoreCase))
+                    return false;
+                return true;
             }
         }
         return false;
+    }
+
+    public bool IsPreviouslyQualified(string? providerClientId)
+    {
+        if (string.IsNullOrEmpty(providerClientId)) return false;
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        lock (_lock)
+        {
+            return _entries.TryGetValue(providerClientId, out var entry)
+                && entry.ExpiresAtUnix > now
+                && string.Equals(entry.Verdict, "qualified", StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     public void Clear()
@@ -159,6 +178,17 @@ public sealed class ProviderCache
             var crowdA = prefixCounts.GetValueOrDefault(BatchPrefix(a.ClientId)) >= CrowdThreshold ? 1 : 0;
             var crowdB = prefixCounts.GetValueOrDefault(BatchPrefix(b.ClientId)) >= CrowdThreshold ? 1 : 0;
             if (crowdA != crowdB) return crowdA.CompareTo(crowdB);
+
+            var qualA = IsPreviouslyQualified(a.ClientId) ? 0 : 1;
+            var qualB = IsPreviouslyQualified(b.ClientId) ? 0 : 1;
+            if (qualA != qualB) return qualA.CompareTo(qualB);
+
+            if (string.IsNullOrWhiteSpace(regionFilter))
+            {
+                var hotA = IspCatalog.IsDatacenterHotspot(a.City, a.Region) ? 1 : 0;
+                var hotB = IspCatalog.IsDatacenterHotspot(b.City, b.Region) ? 1 : 0;
+                if (hotA != hotB) return hotA.CompareTo(hotB);
+            }
 
             var regA = IspCatalog.RegionPreferenceScore(preferredIsp, a.Region, countryCode);
             var regB = IspCatalog.RegionPreferenceScore(preferredIsp, b.Region, countryCode);

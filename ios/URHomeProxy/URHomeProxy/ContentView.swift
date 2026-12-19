@@ -12,276 +12,18 @@ struct ContentView: View {
     var body: some View {
         NavigationStack {
             List {
-                // Section 1: Account
-                Section {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(vm.isAuthenticated ? "URnetwork 已连接" : "未连接 URnetwork 账号")
-                                .font(.headline)
-                            Text(vm.isAuthenticated
-                                 ? (vm.planPro ? "Pro 套餐 · 20 槽位 · Keychain 加密" : "免费版 · 1 槽位 · 5次/分钟 · Keychain 加密")
-                                 : "粘贴 ur.io 授权码或 API Key 开始优选")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if vm.isAuthenticated {
-                            Button("退出", role: .destructive) { vm.logout() }
-                                .buttonStyle(.bordered)
-                        } else {
-                            Button("登录账号") { showAuthSheet = true }
-                                .buttonStyle(.borderedProminent)
-                        }
-                    }
-
-                    if vm.isAuthenticated {
-                        Button {
-                            Task { await vm.inspectCurrentProxy() }
-                        } label: {
-                            HStack {
-                                Label("无损检测当前活跃代理", systemImage: "magnifyingglass.circle")
-                                Spacer()
-                                if vm.isInspecting { ProgressView() }
-                            }
-                        }
-                        .disabled(vm.isInspecting || vm.isHunting)
-                    }
-                } header: {
-                    Text("1. 账号连接")
-                }
-
-                // Section 2: Country & Residential Criteria
-                Section {
-                    Button {
-                        showCountryPicker = true
-                    } label: {
-                        HStack {
-                            Text("目标国家")
-                                .foregroundStyle(.primary)
-                            Spacer()
-                            if let c = vm.selectedCountry {
-                                Text("\(c.flag) \(c.chineseName) (\(c.providerCount))")
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                Text("加载中…").foregroundStyle(.secondary)
-                            }
-                            Image(systemName: "chevron.right")
-                                .font(.caption)
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(vm.countries.filter { $0.pinned }) { c in
-                                Button {
-                                    vm.selectedCountry = c
-                                } label: {
-                                    Text("\(c.flag) \(c.chineseName)")
-                                        .font(.caption.weight(.semibold))
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 6)
-                                        .background(vm.selectedCountry?.id == c.id ? Color.accentColor : Color.secondary.opacity(0.14))
-                                        .foregroundColor(vm.selectedCountry?.id == c.id ? .white : .primary)
-                                        .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    }
-
-                    Picker("筛选档位", selection: Binding(
-                        get: { vm.qualityPreset },
-                        set: { vm.applyPreset($0) }
-                    )) {
-                        ForEach(QualityPreset.allCases) { p in
-                            Text(p.rawValue).tag(p)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-
-                    if !vm.availableIsps.isEmpty {
-                        Picker("家宽运营商", selection: $vm.selectedIsp) {
-                            Text("不限（全部家宽）").tag("")
-                            ForEach(vm.availableIsps) { isp in
-                                Text(isp.recommended ? "\(isp.name) ★" : isp.name).tag(isp.name)
-                            }
-                        }
-                    }
-
-                    DisclosureGroup("高级锁定与筛选参数") {
-                        Toggle("固定节点锁定（推荐）", isOn: $vm.fixedProviderMode)
-                        Toggle("严选原生 IP（排除广播 IP）", isOn: $vm.strictNative)
-                        Toggle("锁定后自动启动系统 VPN", isOn: $vm.autoConnectVpn)
-                        Stepper("风险分上限：≤ \(vm.fraudMax)", value: $vm.fraudMax, in: 0...100, step: 5)
-                        Stepper("延迟上限：≤ \(vm.latencyMaxMs)ms", value: $vm.latencyMaxMs, in: 500...10000, step: 500)
-                        Stepper("最大尝试次数：\(vm.maxAttempts)", value: $vm.maxAttempts, in: 1...100, step: 5)
-                        Stepper("防漂移复测等待：\(vm.confirmWaitSec)s", value: $vm.confirmWaitSec, in: 0...60, step: 3)
-                        HStack {
-                            Text("已缓存跳过节点：\(vm.cachedBadCount) 条")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Button("清空缓存") { vm.clearCache() }
-                                .font(.caption)
-                        }
-                    }
-
-                    Button {
-                        vm.toggleHunt()
-                    } label: {
-                        HStack {
-                            Spacer()
-                            if vm.isHunting {
-                                ProgressView().tint(.white).padding(.trailing, 6)
-                                Text("停止优选（第 \(vm.attempts) 次 · 淘汰 \(vm.rejected)）")
-                                    .font(.headline)
-                            } else {
-                                Image(systemName: "bolt.shield.fill")
-                                Text("一键优选家宽并锁定连接")
-                                    .font(.headline)
-                            }
-                            Spacer()
-                        }
-                        .padding(.vertical, 6)
-                    }
-                    .listRowBackground(vm.isHunting ? Color.red : Color.accentColor)
-                    .foregroundColor(.white)
-                } header: {
-                    Text("2. 国家选择与自动优选")
-                }
-
-                // Section 3: Locked Residential Proxy + System VPN
-                Section {
-                    if let locked = vm.lockedResult {
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                Label(
-                                    locked.isNative == true ? "已锁定原生住宅家宽" : "已锁定住宅家宽",
-                                    systemImage: "checkmark.seal.fill"
-                                )
-                                .font(.caption.bold())
-                                .foregroundColor(.green)
-                                Spacer()
-                                Text("纯净度 \(locked.purityScore)/100 · \(Int(locked.latencyMs))ms")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-
-                            Text(locked.ip)
-                                .font(.system(.title2, design: .monospaced).bold())
-
-                            Text("\(CountryCatalog.flagEmoji(locked.countryCode)) \(locked.countryName) \(locked.city ?? locked.region ?? "") · \(locked.isp ?? "住宅宽带")")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-
-                            HStack(spacing: 6) {
-                                TagBadge(text: "单出口 \(locked.singleExitProbes)", tint: .green)
-                                if let f = locked.diagnostics.ipPureFraudScore {
-                                    TagBadge(text: "IPPure \(f)", tint: .blue)
-                                }
-                                if let t = locked.diagnostics.proxyCheckType {
-                                    TagBadge(text: t, tint: .indigo)
-                                }
-                                TagBadge(text: vm.driftStatusText, tint: vm.driftStatusText.contains("漂移") ? .red : .teal)
-                            }
-
-                            if vm.vpn.isConnected {
-                                Text("隧道实时统计：\(vm.vpn.stats.activeConnections) 连接 · ↑ \(formatBytes(vm.vpn.stats.bytesUp)) · ↓ \(formatBytes(vm.vpn.stats.bytesDown))")
-                                    .font(.caption2.monospaced())
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .padding(.vertical, 4)
-
-                        Toggle("全局家宽模式（关闭则国内直连）", isOn: $vm.globalProxyMode)
-
-                        Button {
-                            Task {
-                                if vm.vpn.isConnected {
-                                    vm.vpn.disconnect()
-                                } else {
-                                    await vm.vpn.connect(using: locked, globalMode: vm.globalProxyMode)
-                                }
-                            }
-                        } label: {
-                            HStack {
-                                Image(systemName: vm.vpn.isConnected ? "stop.circle.fill" : "play.circle.fill")
-                                Text(vm.vpn.isConnected ? "断开 iOS 系统家宽代理 (\(vm.vpn.statusText))" : "连接 iOS 系统家宽代理")
-                                    .fontWeight(.semibold)
-                                Spacer()
-                                Circle()
-                                    .fill(vm.vpn.isConnected ? Color.green : Color.gray)
-                                    .frame(width: 10, height: 10)
-                            }
-                        }
-
-                        Button {
-                            Task { await vm.verifyLockedIpDrift() }
-                        } label: {
-                            Label("立即复测锁定 IP 是否漂移", systemImage: "arrow.triangle.2.circlepath")
-                        }
-
-                        if let srUrl = ProxyExporter.shadowrocketDeepLink(locked) {
-                            Link(destination: srUrl) {
-                                Label("一键导入小火箭 (Shadowrocket)", systemImage: "paperplane.fill")
-                            }
-                        }
-
-                        Button {
-                            showExportSheet = true
-                        } label: {
-                            Label("复制 Clash / Surge / Loon / QX 配置", systemImage: "doc.on.doc")
-                        }
-                    } else {
-                        Text("尚未锁定家宽节点。选择国家后点击上方「一键优选家宽并锁定连接」。")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                } header: {
-                    Text("3. 已锁定家宽与系统 VPN 代理")
-                } footer: {
-                    if let err = vm.vpn.lastError {
-                        Text(err).foregroundColor(.red)
-                    }
-                }
-
-                // Section 4: Live Screening Logs
-                Section {
-                    if vm.logs.isEmpty {
-                        Text("等待任务启动…")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(vm.logs.suffix(40).reversed()) { item in
-                            HStack(alignment: .top, spacing: 6) {
-                                Text(item.time, format: .dateTime.hour().minute().second())
-                                    .font(.caption2.monospaced())
-                                    .foregroundStyle(.secondary)
-                                Text(item.message)
-                                    .font(.caption.monospaced())
-                                    .foregroundColor(colorForLevel(item.level))
-                            }
-                        }
-                    }
-                } header: {
-                    HStack {
-                        Text("4. 实时优选日志")
-                        Spacer()
-                        if !vm.logs.isEmpty {
-                            Button("清空") { vm.logs.removeAll() }
-                                .font(.caption)
-                        }
-                    }
-                }
+                AccountSectionView(showAuthSheet: $showAuthSheet)
+                HuntSectionView(showCountryPicker: $showCountryPicker)
+                LockedSectionView(showExportSheet: $showExportSheet)
+                FavoritesSectionView()
+                LogsSectionView()
             }
-            .navigationTitle("URHomeProxy 家宽")
+            .navigationTitle("URHomeProxy v1.1")
             .sheet(isPresented: $showAuthSheet) { AuthSheetView() }
             .sheet(isPresented: $showCountryPicker) { CountryPickerSheet() }
             .sheet(isPresented: $showExportSheet) {
                 if let locked = vm.lockedResult {
-                    ExportSheetView(locked: locked)
+                    ExportSheetView(locked: locked, pool: vm.lockedPool)
                 }
             }
             .alert("提示", isPresented: Binding(
@@ -294,6 +36,403 @@ struct ContentView: View {
             }
         }
     }
+}
+
+private struct AccountSectionView: View {
+    @EnvironmentObject var vm: AppViewModel
+    @Binding var showAuthSheet: Bool
+
+    var body: some View {
+        Section {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(vm.isAuthenticated ? "URnetwork 已连接 (\(vm.accounts.count) 号)" : "未连接 URnetwork 账号")
+                        .font(.headline)
+                    if let cur = vm.currentAccount {
+                        let bal = cur.balanceAvailableBytes.map { " · 剩余 \(formatBytes($0))" } ?? ""
+                        Text("\(cur.planPro ? "Pro · 20 槽位" : "免费版 · 1 槽位")\(bal)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("粘贴 ur.io 授权码、API Key 或一键建免费小号")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                if vm.isAuthenticated {
+                    Button("添加") { showAuthSheet = true }
+                        .buttonStyle(.bordered)
+                } else {
+                    Button("登录") { showAuthSheet = true }
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+
+            if vm.isAuthenticated {
+                ForEach(vm.accounts) { acc in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(acc.name)
+                                .font(.subheadline.weight(acc.id == vm.currentAccount?.id ? .bold : .regular))
+                            let balText = acc.balanceAvailableBytes.map { formatBytes($0) } ?? "未查询"
+                            Text("\(acc.planPro ? "Pro" : "免费") · 剩余 \(balText)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if acc.id == vm.currentAccount?.id {
+                            TagBadge(text: "当前", tint: .accentColor)
+                        } else {
+                            Button("切换") { vm.selectAccount(acc.id) }
+                                .font(.caption)
+                                .buttonStyle(.bordered)
+                        }
+                    }
+                    .swipeActions {
+                        Button("删除", role: .destructive) { vm.removeAccount(acc.id) }
+                    }
+                }
+
+                HStack {
+                    Button {
+                        Task { await vm.autoCreateFreeAccount() }
+                    } label: {
+                        Label("一键建小号", systemImage: "plus.circle")
+                            .font(.caption.weight(.semibold))
+                    }
+                    Spacer()
+                    Button {
+                        Task { await vm.refreshBalances() }
+                    } label: {
+                        Label("刷新流量", systemImage: "drop.fill")
+                            .font(.caption.weight(.semibold))
+                    }
+                    Spacer()
+                    Button("清空退出", role: .destructive) { vm.logout() }
+                        .font(.caption)
+                }
+
+                Button {
+                    Task { await vm.inspectCurrentProxy() }
+                } label: {
+                    HStack {
+                        Label("无损检测当前活跃代理", systemImage: "magnifyingglass.circle")
+                        Spacer()
+                        if vm.isInspecting { ProgressView() }
+                    }
+                }
+                .disabled(vm.isInspecting || vm.isHunting)
+            }
+        } header: {
+            Text("1. 多账号池与流量")
+        }
+    }
+}
+
+private struct HuntSectionView: View {
+    @EnvironmentObject var vm: AppViewModel
+    @Binding var showCountryPicker: Bool
+
+    var body: some View {
+        Section {
+            Button {
+                showCountryPicker = true
+            } label: {
+                HStack {
+                    Text("目标国家/城市").foregroundStyle(.primary)
+                    Spacer()
+                    if let c = vm.selectedCountry {
+                        Text("\(c.flag) \(c.chineseName) (\(c.providerCount))")
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    } else {
+                        Text("加载中…").foregroundStyle(.secondary)
+                    }
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                }
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(vm.countries.filter { $0.pinned && $0.locationType == "country" }) { c in
+                        Button {
+                            vm.selectedCountry = c
+                        } label: {
+                            Text("\(c.flag) \(c.chineseName)")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(vm.selectedCountry?.id == c.id ? Color.accentColor : Color.secondary.opacity(0.14))
+                                .foregroundColor(vm.selectedCountry?.id == c.id ? .white : .primary)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+
+            Picker("筛选档位", selection: Binding(
+                get: { vm.qualityPreset },
+                set: { vm.applyPreset($0) }
+            )) {
+                ForEach(QualityPreset.allCases) { p in
+                    Text(p.rawValue).tag(p)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            if !vm.availableIsps.isEmpty {
+                Picker("家宽运营商", selection: $vm.selectedIsp) {
+                    Text("不限（全部家宽）").tag("")
+                    ForEach(vm.availableIsps) { isp in
+                        Text(isp.recommended ? "\(isp.name) ★" : isp.name).tag(isp.name)
+                    }
+                }
+            }
+
+            DisclosureGroup("高级参数（流式翻页 / 测速 / 防泄漏）") {
+                Toggle("固定节点锁定（推荐）", isOn: $vm.fixedProviderMode)
+                Toggle("UR Pro 原生独占家宽秒锁", isOn: $vm.proNativeLockMode)
+                Toggle("多账号并发轮换加速", isOn: $vm.parallelMultiAccount)
+                Toggle("严选原生 IP（排除广播 IP）", isOn: $vm.strictNative)
+                Toggle("跳过历史坏节点缓存（保留真家宽）", isOn: $vm.skipCached)
+                Toggle("防泄漏保护 (漂移/离线断 VPN)", isOn: $vm.killSwitchEnabled)
+                Toggle("掉线自动重筛自愈", isOn: $vm.autoHealEnabled)
+                Toggle("锁定后自动启动系统 VPN", isOn: $vm.autoConnectVpn)
+                Stepper("风险分上限：≤ \(vm.fraudMax)", value: $vm.fraudMax, in: 0...100, step: 5)
+                Stepper("延迟上限：≤ \(vm.latencyMaxMs)ms", value: $vm.latencyMaxMs, in: 500...10000, step: 500)
+                Stepper("最低下载测速：\(vm.minSpeedKbps) KB/s", value: $vm.minSpeedKbps, in: 0...5000, step: 100)
+                Stepper("最大尝试次数：\(vm.maxAttempts)", value: $vm.maxAttempts, in: 1...100, step: 5)
+                Stepper("防漂移复测等待：\(vm.confirmWaitSec)s", value: $vm.confirmWaitSec, in: 0...60, step: 3)
+                HStack {
+                    Text("已缓存坏节点：\(vm.cachedBadCount) 条")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("清空坏缓存") { vm.clearCache() }
+                        .font(.caption)
+                }
+            }
+
+            Button {
+                vm.toggleHunt()
+            } label: {
+                HStack {
+                    Spacer()
+                    if vm.isHunting {
+                        ProgressView().tint(.white).padding(.trailing, 6)
+                        Text("停止优选（第 \(vm.attempts) 次 · 淘汰 \(vm.rejected)）")
+                            .font(.headline)
+                    } else {
+                        Image(systemName: "bolt.shield.fill")
+                        Text("一键优选家宽并锁定连接")
+                            .font(.headline)
+                    }
+                    Spacer()
+                }
+                .padding(.vertical, 6)
+            }
+            .listRowBackground(vm.isHunting ? Color.red : Color.accentColor)
+            .foregroundColor(.white)
+        } header: {
+            Text("2. 地区选择与流式自动优选")
+        }
+    }
+}
+
+private struct LockedSectionView: View {
+    @EnvironmentObject var vm: AppViewModel
+    @Binding var showExportSheet: Bool
+
+    var body: some View {
+        Section {
+            if let locked = vm.lockedResult {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label(locked.purityTier, systemImage: "checkmark.seal.fill")
+                            .font(.caption.bold())
+                            .foregroundColor(.green)
+                        Spacer()
+                        let spd = locked.speedKbps.map { String(format: " · %.0f KB/s", $0) } ?? ""
+                        Text("纯净度 \(locked.purityScore)/100 · \(Int(locked.latencyMs))ms\(spd)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Text(locked.ip)
+                        .font(.system(.title2, design: .monospaced).bold())
+
+                    Text("\(CountryCatalog.flagEmoji(locked.countryCode)) \(locked.countryName) \(locked.city ?? locked.region ?? "") · \(locked.isp ?? "住宅宽带")")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+
+                    HStack(spacing: 6) {
+                        TagBadge(text: "单出口 \(locked.singleExitProbes)", tint: .green)
+                        if let f = locked.diagnostics.ipPureFraudScore {
+                            TagBadge(text: "IPPure \(f)", tint: .blue)
+                        }
+                        if let t = locked.diagnostics.proxyCheckType {
+                            TagBadge(text: t, tint: .indigo)
+                        }
+                        TagBadge(text: vm.driftStatusText, tint: vm.driftStatusText.contains("漂移") ? .red : .teal)
+                    }
+
+                    if vm.lockedPool.count > 1 {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(vm.lockedPool) { item in
+                                    Button("\(CountryCatalog.flagEmoji(item.countryCode)) \(item.ip)") {
+                                        Task { await vm.activatePoolNode(item) }
+                                    }
+                                    .font(.caption2.monospaced())
+                                    .buttonStyle(.bordered)
+                                }
+                            }
+                        }
+                    }
+
+                    if vm.vpn.isConnected {
+                        Text("隧道实时统计：\(vm.vpn.stats.activeConnections) 连接 · ↑ \(formatBytes(vm.vpn.stats.bytesUp)) · ↓ \(formatBytes(vm.vpn.stats.bytesDown))")
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 4)
+
+                Toggle("全局家宽模式（关闭则国内直连）", isOn: $vm.globalProxyMode)
+
+                Button {
+                    Task {
+                        if vm.vpn.isConnected {
+                            vm.vpn.disconnect()
+                        } else {
+                            await vm.vpn.connect(using: locked, globalMode: vm.globalProxyMode)
+                        }
+                    }
+                } label: {
+                    HStack {
+                        Image(systemName: vm.vpn.isConnected ? "stop.circle.fill" : "play.circle.fill")
+                        Text(vm.vpn.isConnected ? "断开 iOS 系统家宽代理 (\(vm.vpn.statusText))" : "连接 iOS 系统家宽代理")
+                            .fontWeight(.semibold)
+                        Spacer()
+                        Circle()
+                            .fill(vm.vpn.isConnected ? Color.green : Color.gray)
+                            .frame(width: 10, height: 10)
+                    }
+                }
+
+                HStack {
+                    Button {
+                        Task { await vm.runSpeedTest() }
+                    } label: {
+                        Label(vm.isSpeedTesting ? "测速中…" : "一键测速", systemImage: "speedometer")
+                    }
+                    .disabled(vm.isSpeedTesting)
+                    Spacer()
+                    Button {
+                        Task { await vm.verifyLockedIpDrift() }
+                    } label: {
+                        Label("复测防漂移", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                }
+
+                if let srUrl = ProxyExporter.shadowrocketDeepLink(locked) {
+                    Link(destination: srUrl) {
+                        Label("一键导入小火箭 (Shadowrocket)", systemImage: "paperplane.fill")
+                    }
+                }
+
+                Button {
+                    showExportSheet = true
+                } label: {
+                    Label("复制聚合 Clash / 订阅 / Surge 配置", systemImage: "doc.on.doc")
+                }
+            } else {
+                Text("尚未锁定家宽节点。选择国家或城市后点击「一键优选家宽并锁定连接」。")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("3. 已锁定家宽与系统 VPN 代理")
+        } footer: {
+            if let err = vm.vpn.lastError {
+                Text(err).foregroundColor(.red)
+            }
+        }
+    }
+}
+
+private struct FavoritesSectionView: View {
+    @EnvironmentObject var vm: AppViewModel
+
+    var body: some View {
+        Section {
+            if vm.favorites.isEmpty {
+                Text("暂无收藏节点，每次优选锁定后会自动保存。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(vm.favorites.prefix(10)) { fav in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(CountryCatalog.flagEmoji(fav.countryCode)) \(fav.lastIp)")
+                                .font(.caption.monospaced().bold())
+                            Text("\(fav.isp ?? "住宅") · \(fav.purityTier) (\(fav.purityScore))")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("秒回连") {
+                            Task { await vm.reconnectFavorite(fav) }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.borderedProminent)
+                    }
+                    .swipeActions {
+                        Button("删除", role: .destructive) { vm.removeFavorite(fav.providerClientId) }
+                    }
+                }
+            }
+        } header: {
+            Text("4. 家宽收藏夹（\(vm.favorites.count) 条 · 一键秒回连）")
+        }
+    }
+}
+
+private struct LogsSectionView: View {
+    @EnvironmentObject var vm: AppViewModel
+
+    var body: some View {
+        Section {
+            if vm.logs.isEmpty {
+                Text("等待任务启动…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(vm.logs.suffix(40).reversed()) { item in
+                    HStack(alignment: .top, spacing: 6) {
+                        Text(item.time, format: .dateTime.hour().minute().second())
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                        Text(item.message)
+                            .font(.caption.monospaced())
+                            .foregroundColor(colorForLevel(item.level))
+                    }
+                }
+            }
+        } header: {
+            HStack {
+                Text("5. 实时优选日志")
+                Spacer()
+                if !vm.logs.isEmpty {
+                    Button("清空") { vm.logs.removeAll() }
+                        .font(.caption)
+                }
+            }
+        }
+    }
 
     private func colorForLevel(_ lvl: String) -> Color {
         switch lvl {
@@ -303,17 +442,17 @@ struct ContentView: View {
         default: return .primary
         }
     }
+}
 
-    private func formatBytes(_ b: Int64) -> String {
-        let units = ["B", "KB", "MB", "GB"]
-        var val = Double(max(0, b))
-        var i = 0
-        while val >= 1024 && i < units.count - 1 {
-            val /= 1024
-            i += 1
-        }
-        return i == 0 ? "\(Int(val)) B" : String(format: "%.1f %@", val, units[i])
+private func formatBytes(_ b: Int64) -> String {
+    let units = ["B", "KB", "MB", "GB"]
+    var val = Double(max(0, b))
+    var i = 0
+    while val >= 1024 && i < units.count - 1 {
+        val /= 1024
+        i += 1
     }
+    return i == 0 ? "\(Int(val)) B" : String(format: "%.1f %@", val, units[i])
 }
 
 private struct TagBadge: View {
@@ -344,9 +483,9 @@ private struct AuthSheetView: View {
         NavigationStack {
             Form {
                 Picker("登录方式", selection: $mode) {
-                    Text("授权码（推荐）").tag(0)
+                    Text("授权码").tag(0)
                     Text("API Key").tag(1)
-                    Text("访客试用").tag(2)
+                    Text("自动建号").tag(2)
                 }
                 .pickerStyle(.segmented)
 
@@ -369,7 +508,7 @@ private struct AuthSheetView: View {
                 } else if mode == 1 {
                     Section("长期 API Key") {
                         SecureField("粘贴 URnetwork API Key", text: $apiKey)
-                        Button("验证并连接") {
+                        Button("验证并加入账号池") {
                             busy = true
                             Task {
                                 await vm.loginWithApiKey(apiKey)
@@ -380,14 +519,14 @@ private struct AuthSheetView: View {
                         .disabled(busy || apiKey.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
                 } else {
-                    Section("一键匿名访客") {
-                        Text("尝试直接申请 URnetwork 匿名访客凭证；若官方限制访客代理槽位，请使用免费账号授权码。")
+                    Section("一键自动生成免费账号") {
+                        Text("自动创建 URnetwork 免费账号并换取长期 API Key 存入 Keychain，可用于多账号加速抽卡。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Button("一键开通访客身份") {
+                        Button("✨ 一键生成免费小号") {
                             busy = true
                             Task {
-                                await vm.loginAsGuest()
+                                await vm.autoCreateFreeAccount()
                                 busy = false
                                 if vm.isAuthenticated { dismiss() }
                             }
@@ -396,7 +535,7 @@ private struct AuthSheetView: View {
                     }
                 }
             }
-            .navigationTitle("连接 URnetwork")
+            .navigationTitle("连接 / 添加账号")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
             }
@@ -410,23 +549,36 @@ private struct CountryPickerSheet: View {
 
     var body: some View {
         NavigationStack {
-            List(vm.filteredCountries) { c in
-                Button {
-                    vm.selectedCountry = c
-                    dismiss()
-                } label: {
-                    HStack {
-                        Text(c.displayTitle)
-                            .foregroundStyle(.primary)
-                        Spacer()
-                        if vm.selectedCountry?.id == c.id {
-                            Image(systemName: "checkmark").foregroundColor(.accentColor)
+            List {
+                if !vm.searchText.trimmingCharacters(in: .whitespaces).isEmpty {
+                    Button {
+                        Task { await vm.searchCityLocations(query: vm.searchText) }
+                    } label: {
+                        HStack {
+                            Label("在线搜索州/省/城市「\(vm.searchText)」", systemImage: "globe.americas.fill")
+                            Spacer()
+                            if vm.isSearchingCity { ProgressView() }
+                        }
+                    }
+                }
+
+                ForEach(vm.filteredCountries) { c in
+                    Button {
+                        vm.selectedCountry = c
+                        dismiss()
+                    } label: {
+                        HStack {
+                            Text(c.displayTitle).foregroundStyle(.primary)
+                            Spacer()
+                            if vm.selectedCountry?.id == c.id {
+                                Image(systemName: "checkmark").foregroundColor(.accentColor)
+                            }
                         }
                     }
                 }
             }
-            .searchable(text: $vm.searchText, prompt: "搜索国家中文名或代码（如 US / 日本）")
-            .navigationTitle("选择目标国家")
+            .searchable(text: $vm.searchText, prompt: "搜索国家/州/城市（如 California / Tokyo）")
+            .navigationTitle("选择国家 / 城市")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
             }
@@ -436,6 +588,7 @@ private struct CountryPickerSheet: View {
 
 private struct ExportSheetView: View {
     let locked: LockedResidentialResult
+    let pool: [LockedResidentialResult]
     @Environment(\.dismiss) var dismiss
     @State private var copiedTag: String?
 
@@ -444,22 +597,24 @@ private struct ExportSheetView: View {
             List {
                 exportRow(title: "HTTPS 代理地址", value: ProxyExporter.httpsProxyUrl(locked))
                 exportRow(title: "HTTP Basic 地址", value: locked.proxy.basicHttpUrl)
-                exportRow(title: "Clash / Stash YAML", value: ProxyExporter.clashYaml(locked))
+                exportRow(title: "Clash 聚合 YAML (\(max(1, pool.count)) 节点)", value: ProxyExporter.clashYamlPool(pool.isEmpty ? [locked] : pool))
+                exportRow(title: "Base64 聚合订阅", value: ProxyExporter.base64SubscriptionPool(pool.isEmpty ? [locked] : pool))
                 exportRow(title: "Surge 节点行", value: ProxyExporter.surgeLine(locked))
                 exportRow(title: "Loon 节点行", value: ProxyExporter.loonLine(locked))
                 exportRow(title: "Quantumult X 节点行", value: ProxyExporter.quantumultXLine(locked))
             }
-            .navigationTitle("导出家宽代理配置")
+            .navigationTitle("导出代理配置")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } }
             }
         }
     }
 
+    @ViewBuilder
     private func exportRow(title: String, value: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(title).font(.headline)
+                Text(title).font(.subheadline.bold())
                 Spacer()
                 Button(copiedTag == title ? "已复制 ✓" : "复制") {
                     #if canImport(UIKit)
@@ -468,12 +623,12 @@ private struct ExportSheetView: View {
                     copiedTag = title
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.small)
+                .font(.caption)
             }
             Text(value)
                 .font(.caption2.monospaced())
                 .foregroundStyle(.secondary)
-                .lineLimit(3)
+                .lineLimit(4)
         }
         .padding(.vertical, 4)
     }

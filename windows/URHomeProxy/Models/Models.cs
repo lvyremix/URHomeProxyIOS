@@ -8,7 +8,62 @@ public sealed record CountryOption(
     [property: JsonPropertyName("name")] string Name,
     [property: JsonPropertyName("chinese_name")] string ChineseName,
     [property: JsonPropertyName("provider_count")] int ProviderCount,
-    [property: JsonPropertyName("pinned")] bool Pinned = false);
+    [property: JsonPropertyName("pinned")] bool Pinned = false,
+    [property: JsonPropertyName("location_type")] string LocationType = "country",
+    [property: JsonPropertyName("region")] string? Region = null,
+    [property: JsonPropertyName("city")] string? City = null);
+
+public sealed record AccountBalance(
+    [property: JsonPropertyName("available_bytes")] long AvailableBytes,
+    [property: JsonPropertyName("total_bytes")] long TotalBytes,
+    [property: JsonPropertyName("open_transfer_bytes")] long OpenTransferBytes,
+    [property: JsonPropertyName("plan_label")] string? PlanLabel);
+
+public sealed class AccountPoolItem
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N")[..10];
+    public string Name { get; set; } = "主账号";
+    public string AuthMode { get; set; } = "api_key"; // api_key | jwt | guest | auto
+    public string Token { get; set; } = "";
+    public string? UpstreamSessionId { get; set; }
+    public string? SeedPhrase { get; set; }
+    public string? EmailMasked { get; set; }
+    public string? NetworkName { get; set; }
+    public bool PlanPro { get; set; }
+    public long? BalanceAvailableBytes { get; set; }
+    public long? BalanceTotalBytes { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
+public sealed record AccountSummaryDto(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("auth_mode")] string AuthMode,
+    [property: JsonPropertyName("email_masked")] string? EmailMasked,
+    [property: JsonPropertyName("network_name")] string? NetworkName,
+    [property: JsonPropertyName("plan_pro")] bool PlanPro,
+    [property: JsonPropertyName("is_current")] bool IsCurrent,
+    [property: JsonPropertyName("balance_available_bytes")] long? BalanceAvailableBytes,
+    [property: JsonPropertyName("balance_total_bytes")] long? BalanceTotalBytes,
+    [property: JsonPropertyName("locked_ip")] string? LockedIp,
+    [property: JsonPropertyName("locked_country")] string? LockedCountry);
+
+public sealed record FavoriteNode(
+    [property: JsonPropertyName("provider_client_id")] string ProviderClientId,
+    [property: JsonPropertyName("country_location_id")] string CountryLocationId,
+    [property: JsonPropertyName("country_code")] string CountryCode,
+    [property: JsonPropertyName("country_name")] string CountryName,
+    [property: JsonPropertyName("region")] string? Region,
+    [property: JsonPropertyName("city")] string? City,
+    [property: JsonPropertyName("isp")] string? Isp,
+    [property: JsonPropertyName("asn")] string? Asn,
+    [property: JsonPropertyName("last_ip")] string LastIp,
+    [property: JsonPropertyName("purity_score")] int PurityScore,
+    [property: JsonPropertyName("purity_tier")] string PurityTier,
+    [property: JsonPropertyName("is_native")] bool? IsNative,
+    [property: JsonPropertyName("latency_ms")] double LatencyMs,
+    [property: JsonPropertyName("speed_kbps")] double? SpeedKbps,
+    [property: JsonPropertyName("saved_at")] DateTimeOffset SavedAt);
 
 public sealed record IspPreset(
     [property: JsonPropertyName("name")] string Name,
@@ -52,7 +107,10 @@ public sealed record AccountInfo(
     [property: JsonPropertyName("plan_pro")] bool PlanPro,
     [property: JsonPropertyName("slot_limit")] int SlotLimit,
     [property: JsonPropertyName("active_proxy_count")] int ActiveProxyCount,
-    [property: JsonPropertyName("persist_credentials")] bool PersistCredentials);
+    [property: JsonPropertyName("persist_credentials")] bool PersistCredentials,
+    [property: JsonPropertyName("balance_available_bytes")] long? BalanceAvailableBytes = null,
+    [property: JsonPropertyName("balance_total_bytes")] long? BalanceTotalBytes = null,
+    [property: JsonPropertyName("account_count")] int AccountCount = 0);
 
 public sealed class HuntRequest
 {
@@ -66,7 +124,7 @@ public sealed class HuntRequest
     public string CountryName { get; set; } = "美国";
 
     [JsonPropertyName("mode")]
-    public string Mode { get; set; } = "fixed"; // "fixed" (provider-lock) | "random" (single-exit country lock)
+    public string Mode { get; set; } = "fixed"; // "fixed" | "random" | "pro_native"
 
     [JsonPropertyName("region")]
     public string? Region { get; set; }
@@ -115,6 +173,15 @@ public sealed class HuntRequest
 
     [JsonPropertyName("proxycheck_api_key")]
     public string? ProxyCheckApiKey { get; set; }
+
+    [JsonPropertyName("min_speed_kbps")]
+    public int MinSpeedKbps { get; set; } = 0;
+
+    [JsonPropertyName("parallel_multi_account")]
+    public bool ParallelMultiAccount { get; set; } = true;
+
+    [JsonPropertyName("use_pro_native_residential_lock")]
+    public bool UseProNativeResidentialLock { get; set; } = true;
 }
 
 public sealed record StageOutcome(
@@ -158,7 +225,21 @@ public sealed record LockedResidentialResult(
     [property: JsonPropertyName("single_exit_probes")] string SingleExitProbes,
     [property: JsonPropertyName("diagnostics")] ExitDiagnostics Diagnostics,
     [property: JsonPropertyName("stages")] Dictionary<string, StageOutcome> Stages,
-    [property: JsonPropertyName("proxy")] ProxyEndpoint Proxy);
+    [property: JsonPropertyName("proxy")] ProxyEndpoint Proxy,
+    [property: JsonPropertyName("purity_tier")] string PurityTier = "🏠 标准级家宽",
+    [property: JsonPropertyName("speed_kbps")] double? SpeedKbps = null,
+    [property: JsonPropertyName("account_id")] string? AccountId = null,
+    [property: JsonPropertyName("account_name")] string? AccountName = null)
+{
+    public static string ComputePurityTier(int purityScore, bool isResidential)
+    {
+        if (!isResidential) return "⚠ 宽容级";
+        if (purityScore >= 90) return "💎 珍藏级家宽";
+        if (purityScore >= 80) return "✅ 优选级家宽";
+        if (purityScore >= 65) return "🏠 标准级家宽";
+        return "⚠ 宽容级";
+    }
+}
 
 public sealed record HuntStats(
     [property: JsonPropertyName("attempts")] int Attempts,
@@ -190,7 +271,10 @@ public sealed record LocalProxyStatus(
     [property: JsonPropertyName("speed_up_bps")] long SpeedUpBps,
     [property: JsonPropertyName("speed_down_bps")] long SpeedDownBps,
     [property: JsonPropertyName("drift_status")] string DriftStatus,
-    [property: JsonPropertyName("last_drift_check")] DateTimeOffset? LastDriftCheck);
+    [property: JsonPropertyName("last_drift_check")] DateTimeOffset? LastDriftCheck,
+    [property: JsonPropertyName("kill_switch_enabled")] bool KillSwitchEnabled = true,
+    [property: JsonPropertyName("kill_switch_tripped")] bool KillSwitchTripped = false,
+    [property: JsonPropertyName("kill_switch_reason")] string? KillSwitchReason = null);
 
 public sealed class SavedCredentials
 {
@@ -227,4 +311,13 @@ public sealed class AppPreferences
 
     [JsonPropertyName("proxycheck_api_key")]
     public string? ProxyCheckApiKey { get; set; }
+
+    [JsonPropertyName("kill_switch_enabled")]
+    public bool KillSwitchEnabled { get; set; } = true;
+
+    [JsonPropertyName("auto_heal_enabled")]
+    public bool AutoHealEnabled { get; set; } = true;
+
+    [JsonPropertyName("bootstrap_proxy_url")]
+    public string? BootstrapProxyUrl { get; set; }
 }

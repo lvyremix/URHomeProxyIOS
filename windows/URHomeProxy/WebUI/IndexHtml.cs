@@ -152,8 +152,8 @@ a:hover{text-decoration:underline}
     <div class="brand">
       <div class="logo">UR</div>
       <div>
-        <h1>URHomeProxy 家宽优选代理</h1>
-        <small>自动筛选真家宽 · 单出口锁定防漂移 · Windows &amp; iOS 全平台直连</small>
+        <h1>URHomeProxy 家宽优选代理 <span style="font-size:11px;font-weight:700;padding:2px 7px;border-radius:999px;background:var(--ac-soft);color:var(--ac)">v1.1.0</span></h1>
+        <small>流式深翻页 · 多账号并发 · 收藏秒回连 · 防泄漏熔断 · Windows &amp; iOS 全平台直连</small>
       </div>
     </div>
     <div class="top-actions">
@@ -222,8 +222,26 @@ a:hover{text-decoration:underline}
               <div class="sub" id="accPlanText">-</div>
             </div>
             <div class="row">
+              <button class="sm" onclick="refreshBalances()">💧 刷新流量</button>
               <button class="sm" onclick="inspectCurrent()">🔍 检测当前代理</button>
-              <button class="sm" onclick="logoutAccount()">退出账号</button>
+              <button class="sm" onclick="logoutAccount()">清空退出</button>
+            </div>
+          </div>
+
+          <div id="accountPoolWrap" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">
+            <div class="row" style="justify-content:space-between;margin-bottom:6px">
+              <span class="sub">多账号池（<b id="accPoolCount">1</b> 个账号 · 并发抽卡提速 / 同时锁多国）</span>
+              <div class="row">
+                <button class="sm" onclick="autoCreateAccount()">✨ 一键建免费小号</button>
+                <button class="sm" onclick="toggleAddAccountBox()">+ 添加账号</button>
+              </div>
+            </div>
+            <div id="accountPoolList" style="display:flex;flex-direction:column;gap:6px"></div>
+            <div id="addAccountBox" style="display:none;margin-top:8px;padding:10px;border-radius:10px;background:var(--surface2);border:1px solid var(--border)">
+              <div class="row">
+                <input id="extraApiKeyInput" type="password" placeholder="粘贴另一个账号的 API Key 或授权码..." autocomplete="off" />
+                <button class="sm primary" onclick="addExtraAccount()">加入账号池</button>
+              </div>
             </div>
           </div>
         </div>
@@ -243,8 +261,11 @@ a:hover{text-decoration:underline}
 
         <div class="row stretch">
           <label class="field">
-            <span>搜索 / 选择目标国家（含实时在线节点数）</span>
-            <input id="countrySearch" placeholder="输入中文或国家代码过滤，如 美国 / JP / SG..." oninput="renderCountrySelect()" style="margin-bottom:6px" />
+            <span>搜索国家 / 州省 / 城市（如 美国 / California / Los Angeles / Tokyo）</span>
+            <div class="row" style="margin-bottom:6px">
+              <input id="countrySearch" placeholder="输入中文或英文搜索国家/城市..." oninput="renderCountrySelect()" style="flex:1" />
+              <button class="sm" onclick="searchCityLocations()">搜全球城市</button>
+            </div>
             <select id="countrySelect" onchange="onCountryChanged()"></select>
           </label>
         </div>
@@ -264,7 +285,8 @@ a:hover{text-decoration:underline}
             <label class="field">
               <span>锁定模式</span>
               <select id="modeSelect">
-                <option value="fixed">固定住宅节点锁定（推荐 · 枚举优选）</option>
+                <option value="fixed">固定住宅节点锁定（推荐 · 流式无限翻页）</option>
+                <option value="pro_native">UR Pro 原生独占家宽秒锁（自动回退枚举）</option>
                 <option value="random">国家单出口抽卡（window_size=1）</option>
               </select>
             </label>
@@ -290,18 +312,31 @@ a:hover{text-decoration:underline}
               <span>防漂移复测等待 (秒)</span>
               <input id="confirmWait" type="number" min="0" max="120" value="12" />
             </label>
+            <label class="field">
+              <span>最低下载速率 (KB/s, 0不限)</span>
+              <input id="minSpeedKbps" type="number" min="0" max="50000" value="0" />
+            </label>
           </div>
           <div class="row" style="gap:14px;margin-top:4px">
-            <label class="check"><input type="checkbox" id="reqRes" checked /> <span>必须真家宽 (IPPure + ip-api + proxycheck)</span></label>
+            <label class="check"><input type="checkbox" id="reqRes" checked /> <span>必须真家宽 (IPPure + ip-api + ipwho + proxycheck)</span></label>
             <label class="check"><input type="checkbox" id="reqNative" /> <span>必须原生 IP (非广播)</span></label>
             <label class="check"><input type="checkbox" id="reqCleanBl" checked /> <span>黑名单干净</span></label>
+            <label class="check"><input type="checkbox" id="parallelMultiAcc" checked /> <span>多账号并发加速优选</span></label>
+            <label class="check"><input type="checkbox" id="skipCached" checked /> <span>跳过历史机房/死节点缓存</span></label>
             <label class="check"><input type="checkbox" id="replaceOld" checked /> <span>自动替换旧槽位代理</span></label>
             <label class="check"><input type="checkbox" id="autoConnect" checked /> <span>锁定后自动启动本地代理</span></label>
             <label class="check"><input type="checkbox" id="autoSysProxy" checked /> <span>自动开启 Windows 系统代理</span></label>
           </div>
           <div class="row" style="margin-top:8px;justify-content:space-between">
-            <span class="sub">节点缓存：<b id="cacheCount">0</b> 条（自动跳过历史机房/死节点）</span>
-            <button class="sm" onclick="clearCache()">清空节点缓存</button>
+            <span class="sub">节点缓存：<b id="cacheCount">0</b> 条（自动跳过坏节点，保留优质真家宽）</span>
+            <button class="sm" onclick="clearCache()">清空坏节点缓存</button>
+          </div>
+        </details>
+
+        <details style="margin-top:6px" ontoggle="if(this.open) loadFavorites()">
+          <summary>⭐ 家宽收藏夹（<span id="favCountBadge">0</span> 条 · 历史真家宽一键秒回连）</summary>
+          <div id="favoritesList" style="margin-top:8px;display:flex;flex-direction:column;gap:6px">
+            <div class="sub">暂无收藏节点，每次优选锁定成功后会自动保存。</div>
           </div>
         </details>
 
@@ -332,6 +367,13 @@ a:hover{text-decoration:underline}
         </div>
 
         <div id="lockedBox" style="display:none">
+          <div id="killSwitchBanner" style="display:none;margin-bottom:10px;padding:10px 12px;border-radius:10px;background:var(--err-bg);border:1px solid var(--err-bd);color:var(--err)">
+            <div class="row" style="justify-content:space-between">
+              <b id="killSwitchText">🛡 防泄漏熔断已触发，已阻断代理防止 IP 泄漏</b>
+              <button class="sm danger" onclick="resetKillSwitch()">解除熔断</button>
+            </div>
+          </div>
+
           <div class="locked-hero">
             <div class="row" style="justify-content:space-between">
               <span class="badge ok" id="lockedTypeTag">✅ 已锁定原生家宽</span>
@@ -342,6 +384,11 @@ a:hover{text-decoration:underline}
             <div class="badges" id="diagBadges"></div>
           </div>
 
+          <div id="poolSwitcher" style="display:none;margin-bottom:10px">
+            <div class="sub" style="margin-bottom:4px">在线多国节点池（点击切换当前出口 · 导出自动聚合全部节点）：</div>
+            <div class="chips" id="poolChips" style="margin:0"></div>
+          </div>
+
           <div class="kv-grid">
             <div class="kv"><small>本地代理地址 (HTTP + SOCKS5)</small><b id="localProxyAddr">-</b></div>
             <div class="kv"><small>实时速率 / 活跃连接</small><b id="trafficStats">-</b></div>
@@ -349,11 +396,12 @@ a:hover{text-decoration:underline}
 
           <div class="row" style="margin-top:12px">
             <button id="sysProxyBtn" class="ok" style="flex:1" onclick="toggleSystemProxy(false)">开启 Windows 系统代理</button>
-            <button class="sm" onclick="disconnectProxy()">断开本地代理</button>
+            <button class="sm" onclick="runSpeedTest()" id="speedBtn">⚡ 一键测速</button>
+            <button class="sm" onclick="disconnectProxy()">断开代理</button>
           </div>
 
           <details style="margin-top:10px">
-            <summary>代理端口 / 分流规则 / iPhone 局域网共享设置</summary>
+            <summary>代理端口 / 防泄漏保护 / 自动自愈 / 前置代理 / 局域网共享</summary>
             <div class="row stretch" style="margin-top:8px">
               <label class="field">
                 <span>本地监听端口</span>
@@ -368,6 +416,10 @@ a:hover{text-decoration:underline}
               </label>
             </div>
             <label class="field">
+              <span>前置代理（Bootstrap Proxy，解决直连官方 API 超时，可选）</span>
+              <input id="prefBootstrapProxy" placeholder="如 http://127.0.0.1:7890" />
+            </label>
+            <label class="field">
               <span>额外直连域名（逗号分隔，可选）</span>
               <input id="prefBypassDomains" placeholder="example.com, internal.corp" />
             </label>
@@ -375,8 +427,12 @@ a:hover{text-decoration:underline}
               <span>proxycheck.io API Key（可选，不填每天免费约 100 次）</span>
               <input id="prefPcKey" type="password" placeholder="可选填写以提升每日查询配额" />
             </label>
-            <div class="row" style="justify-content:space-between;margin-top:6px">
-              <label class="check"><input type="checkbox" id="prefLanShare" /> <span>允许局域网设备（iPhone）直连此电脑代理</span></label>
+            <div class="row" style="gap:14px;margin-top:6px">
+              <label class="check"><input type="checkbox" id="prefKillSwitch" checked /> <span>防泄漏保护 (Kill Switch：漂移/掉线立即断网)</span></label>
+              <label class="check"><input type="checkbox" id="prefAutoHeal" checked /> <span>掉线后台自动自愈重绑/同档重筛</span></label>
+              <label class="check"><input type="checkbox" id="prefLanShare" /> <span>允许局域网设备（iPhone）直连</span></label>
+            </div>
+            <div class="row" style="justify-content:flex-end;margin-top:8px">
               <button class="sm primary" onclick="saveProxySettings()">保存设置</button>
             </div>
           </details>
@@ -636,6 +692,135 @@ function applyPreset(name){
   }
 }
 
+async function searchCityLocations(){
+  const q = (document.getElementById('countrySearch').value || '').trim();
+  if(!q) return toast('请先输入城市或州名（如 California / Los Angeles / Tokyo）');
+  try{
+    const res = await api('/api/locations/search?q=' + encodeURIComponent(q));
+    const found = res.locations || [];
+    if(!found.length) return toast('未找到匹配的城市/州：' + q);
+    const ids = new Set(countriesData.map(x => x.location_id));
+    let added = 0;
+    for(const item of found){
+      if(!ids.has(item.location_id)){ countriesData.push(item); ids.add(item.location_id); added++; }
+    }
+    renderCountrySelect();
+    document.getElementById('countrySelect').value = found[0].location_id;
+    onCountryChanged();
+    toast(`已找到 ${found.length} 个地区/城市节点（新增 ${added} 项）`);
+  }catch(e){ toast('搜索地区失败：' + e.message); }
+}
+
+async function autoCreateAccount(){
+  toast('正在自动注册免费 URnetwork 小号...');
+  try{
+    const res = await api('/api/accounts/auto-create','POST',{});
+    toast('已自动创建账号：' + (res.created?.name || 'OK'));
+    await refreshState();
+  }catch(e){ toast('自动建号失败：' + e.message); }
+}
+
+function toggleAddAccountBox(){
+  const box = document.getElementById('addAccountBox');
+  box.style.display = box.style.display === 'none' ? 'block' : 'none';
+}
+
+async function addExtraAccount(){
+  const val = document.getElementById('extraApiKeyInput').value.trim();
+  if(!val) return toast('请粘贴 API Key 或授权码');
+  try{
+    if(val.startsWith('urn_') || val.length > 80){
+      await api('/api/auth/api-key','POST',{ api_key: val, persist: true });
+    } else {
+      await api('/api/auth/code-login','POST',{ auth_code: val, persist_as_api_key: true });
+    }
+    document.getElementById('extraApiKeyInput').value = '';
+    document.getElementById('addAccountBox').style.display = 'none';
+    toast('新账号已加入账号池');
+    await refreshState();
+  }catch(e){ toast('添加失败：' + e.message); }
+}
+
+async function selectAccount(id){
+  await api('/api/accounts/select','POST',{ id });
+  await refreshState();
+}
+
+async function removeAccount(id){
+  if(!confirm('确定从账号池移除此账号？')) return;
+  await api('/api/accounts/' + encodeURIComponent(id), 'DELETE');
+  await refreshState();
+}
+
+async function refreshBalances(){
+  toast('正在查询账号剩余流量...');
+  await api('/api/accounts/balance','POST',{});
+  await refreshState();
+  toast('流量余额已更新');
+}
+
+async function loadFavorites(){
+  try{
+    const res = await api('/api/favorites');
+    const list = res.favorites || [];
+    const box = document.getElementById('favoritesList');
+    if(!list.length){
+      box.innerHTML = '<div class="sub">暂无收藏节点，每次优选锁定成功后会自动保存。</div>';
+      return;
+    }
+    box.innerHTML = list.map(f =>
+      `<div class="row" style="justify-content:space-between;padding:7px 9px;border-radius:9px;background:var(--surface2);border:1px solid var(--border)">
+        <div style="font-size:12px">
+          <b>${flagEmoji(f.country_code)} ${escapeHtml(f.last_ip)}</b> · ${escapeHtml(f.isp || '住宅')}
+          <span class="sub">(${escapeHtml(f.purity_tier || '')} · ${f.purity_score}分)</span>
+        </div>
+        <div class="row">
+          <button class="sm primary" onclick="reconnectFav('${escapeHtml(f.provider_client_id)}')">秒回连</button>
+          <button class="sm" onclick="removeFav('${escapeHtml(f.provider_client_id)}')">删</button>
+        </div>
+      </div>`
+    ).join('');
+  }catch{}
+}
+
+async function reconnectFav(pid){
+  toast('正在回连收藏家宽...');
+  try{
+    await api('/api/favorites/reconnect','POST',{ provider_client_id: pid });
+    toast('已秒回连收藏家宽！');
+    await refreshState();
+  }catch(e){ toast('回连失败：' + e.message); }
+}
+
+async function removeFav(pid){
+  await api('/api/favorites/' + encodeURIComponent(pid),'DELETE');
+  await loadFavorites();
+  await refreshState();
+}
+
+async function activatePoolNode(id){
+  await api('/api/pool/activate/' + encodeURIComponent(id),'POST',{});
+  toast('已切换当前本地代理出口节点');
+  await refreshState();
+}
+
+async function runSpeedTest(){
+  const btn = document.getElementById('speedBtn');
+  btn.disabled = true; btn.textContent = '测速中…';
+  try{
+    const res = await api('/api/proxy/speedtest','POST',{});
+    toast(`实测下载速率：${Math.round(res.speed_kbps)} KB/s (${res.speed_mbps} Mbps)`);
+    await refreshState();
+  }catch(e){ toast('测速失败：' + e.message); }
+  finally { btn.disabled = false; btn.textContent = '⚡ 一键测速'; }
+}
+
+async function resetKillSwitch(){
+  await api('/api/proxy/killswitch/reset','POST',{});
+  toast('已解除防泄漏熔断');
+  await refreshState();
+}
+
 async function toggleHunt(){
   if(appState && appState.hunting){
     await api('/api/hunt/stop','POST',{});
@@ -662,7 +847,10 @@ async function toggleHunt(){
     max_attempts: parseInt(document.getElementById('maxAttempts').value || '25', 10),
     warmup_seconds: 4,
     confirm_wait_sec: parseInt(document.getElementById('confirmWait').value || '12', 10),
-    skip_cached: true,
+    min_speed_kbps: parseInt(document.getElementById('minSpeedKbps').value || '0', 10),
+    parallel_multi_account: document.getElementById('parallelMultiAcc').checked,
+    use_pro_native_residential_lock: true,
+    skip_cached: document.getElementById('skipCached').checked,
     replace_existing_proxy: document.getElementById('replaceOld').checked,
     auto_connect_proxy: document.getElementById('autoConnect').checked,
     auto_enable_system_proxy: document.getElementById('autoSysProxy').checked
@@ -713,7 +901,10 @@ async function saveProxySettings(){
       custom_bypass_domains: domains,
       drift_watchdog_enabled: true,
       drift_check_interval_sec: 180,
-      proxycheck_api_key: document.getElementById('prefPcKey').value.trim() || null
+      proxycheck_api_key: document.getElementById('prefPcKey').value.trim() || null,
+      kill_switch_enabled: document.getElementById('prefKillSwitch').checked,
+      auto_heal_enabled: document.getElementById('prefAutoHeal').checked,
+      bootstrap_proxy_url: document.getElementById('prefBootstrapProxy').value.trim() || null
     });
     toast('设置已保存');
     await refreshState();
@@ -799,9 +990,27 @@ function renderState(s){
   accBadge.textContent = acc.connected ? (acc.plan_pro ? 'Pro 账号' : '已连接 · 免费版') : '未连接';
   accBadge.className = 'badge ' + (acc.connected ? 'ok' : '');
   if(acc.connected){
+    const balStr = acc.balance_available_bytes != null ? ` · 剩余流量 ${formatBytes(acc.balance_available_bytes)}` : '';
     document.getElementById('accIdentity').textContent = acc.email_masked || acc.network_name || ('模式: ' + acc.auth_mode);
-    document.getElementById('accPlanText').textContent = `代理槽位：${acc.active_proxy_count}/${acc.slot_limit} · ${acc.persist_credentials ? 'DPAPI 已加密保存' : '仅内存临时会话'}`;
+    document.getElementById('accPlanText').textContent = `代理槽位：${acc.active_proxy_count}/${acc.slot_limit}${balStr} · ${acc.persist_credentials ? 'DPAPI 已加密保存' : '仅内存临时会话'}`;
   }
+  const poolAccs = s.accounts || [];
+  document.getElementById('accPoolCount').textContent = poolAccs.length;
+  document.getElementById('accountPoolList').innerHTML = poolAccs.map(a => {
+    const b = a.balance_available_bytes != null ? formatBytes(a.balance_available_bytes) : '未查';
+    const lk = a.locked_ip ? ` · 锁 ${a.locked_ip}` : '';
+    return `<div class="row" style="justify-content:space-between;padding:6px 9px;border-radius:9px;background:var(--surface2);border:1px solid ${a.is_current ? 'var(--ac)' : 'var(--border)'}">
+      <div style="font-size:12px">
+        <b>${escapeHtml(a.name)}</b> ${a.plan_pro ? '<span class="badge ok">Pro</span>' : ''} ${a.is_current ? '<span class="badge">当前</span>' : ''}
+        <span class="sub">剩余 ${b}${escapeHtml(lk)}</span>
+      </div>
+      <div class="row">
+        ${a.is_current ? '' : `<button class="sm" onclick="selectAccount('${escapeHtml(a.id)}')">切换</button>`}
+        <button class="sm" onclick="removeAccount('${escapeHtml(a.id)}')">删</button>
+      </div>
+    </div>`;
+  }).join('');
+  document.getElementById('favCountBadge').textContent = s.favorites_count || 0;
 
   // Hunt button & stats
   const hBtn = document.getElementById('huntBtn');
@@ -821,7 +1030,10 @@ function renderState(s){
   // Preferences sync (only when not focused)
   if(document.activeElement?.id !== 'prefProxyPort') document.getElementById('prefProxyPort').value = s.preferences.proxy_port;
   if(document.activeElement?.id !== 'prefRoutingMode') document.getElementById('prefRoutingMode').value = s.preferences.routing_mode;
+  if(document.activeElement?.id !== 'prefBootstrapProxy') document.getElementById('prefBootstrapProxy').value = s.preferences.bootstrap_proxy_url || '';
   document.getElementById('prefLanShare').checked = !!s.preferences.lan_share;
+  document.getElementById('prefKillSwitch').checked = s.preferences.kill_switch_enabled !== false;
+  document.getElementById('prefAutoHeal').checked = s.preferences.auto_heal_enabled !== false;
 
   // Locked card
   const locked = s.locked;
@@ -842,13 +1054,28 @@ function renderState(s){
   }
 
   if(locked){
-    document.getElementById('lockedTypeTag').textContent =
-      locked.is_native === true ? '✅ 已锁定原生住宅家宽' : '✅ 已锁定住宅家宽';
+    const ksBanner = document.getElementById('killSwitchBanner');
+    ksBanner.style.display = (ps.kill_switch_enabled && ps.kill_switch_tripped) ? 'block' : 'none';
+    if(ps.kill_switch_reason) document.getElementById('killSwitchText').textContent = '🛡 防泄漏熔断已触发：' + ps.kill_switch_reason;
+
+    document.getElementById('lockedTypeTag').textContent = locked.purity_tier || (locked.is_native === true ? '✅ 已锁定原生住宅家宽' : '✅ 已锁定住宅家宽');
+    const spd = locked.speed_kbps != null ? ` · ${Math.round(locked.speed_kbps)} KB/s` : '';
     document.getElementById('lockedMeta').textContent =
-      `单出口 ${locked.single_exit_probes} · 纯净度 ${locked.purity_score}/100 · ${Math.round(locked.latency_ms)}ms`;
+      `单出口 ${locked.single_exit_probes} · 纯净度 ${locked.purity_score}/100 · ${Math.round(locked.latency_ms)}ms${spd}`;
     document.getElementById('lockedIp').textContent = locked.ip;
     document.getElementById('lockedGeo').textContent =
       `${flagEmoji(locked.country_code)} ${locked.country_name} ${locked.region || ''} ${locked.city || ''} · ${locked.isp || locked.org || '住宅宽带'} ${locked.asn || ''}`;
+
+    const poolNodes = s.pool || [];
+    const poolWrap = document.getElementById('poolSwitcher');
+    if(poolNodes.length > 1){
+      poolWrap.style.display = 'block';
+      document.getElementById('poolChips').innerHTML = poolNodes.map(n =>
+        `<span class="chip ${n.id === locked.id ? 'active' : ''}" onclick="activatePoolNode('${escapeHtml(n.id)}')">${flagEmoji(n.country_code)} ${n.country_name} · ${escapeHtml(n.ip)}</span>`
+      ).join('');
+    } else {
+      poolWrap.style.display = 'none';
+    }
 
     const diag = locked.diagnostics || {};
     const badges = [];

@@ -7,7 +7,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>URHomeProxy</AssemblyName>
     <RootNamespace>URHomeProxy</RootNamespace>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <Product>URHomeProxy 家宽优选代理</Product>
     <Description>URnetwork 自动家宽优选、单出口锁定与本地系统代理工具</Description>
     <EnableDefaultContentItems>false</EnableDefaultContentItems>

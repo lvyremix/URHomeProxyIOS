@@ -14,6 +14,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var upstreamPort: UInt16 = 0
     private var authHeader = ""
     private var lockedIp = ""
+    private var killSwitchBlocked = false
     private var activeConnections = 0
     private var bytesUp: Int64 = 0
     private var bytesDown: Int64 = 0
@@ -81,9 +82,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
+        let cmd = String(data: messageData, encoding: .utf8) ?? ""
         statsLock.lock()
+        if cmd == "block" { killSwitchBlocked = true }
+        else if cmd == "unblock" { killSwitchBlocked = false }
         let payload: [String: Any] = [
             "locked_ip": lockedIp,
+            "kill_switch_blocked": killSwitchBlocked,
             "active_connections": activeConnections,
             "bytes_up": bytesUp,
             "bytes_down": bytesDown
@@ -91,6 +96,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         statsLock.unlock()
         let data = try? JSONSerialization.data(withJSONObject: payload)
         completionHandler?(data)
+    }
+
+    private func isBlockedByKillSwitch() -> Bool {
+        statsLock.lock()
+        defer { statsLock.unlock() }
+        return killSwitchBlocked
     }
 
     private func applyNetworkSettings(localProxyPort: Int, globalMode: Bool, completion: @escaping (Error?) -> Void) {
@@ -148,6 +159,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             guard parts.count >= 3 else { self.closePair(client, nil); return }
             let method = String(parts[0]).uppercased()
             let target = String(parts[1])
+
+            if isBlockedByKillSwitch() {
+                let blocked = Data("HTTP/1.1 503 Kill Switch Active\r\nConnection: close\r\n\r\n".utf8)
+                client.send(content: blocked, completion: .contentProcessed { _ in
+                    self.closePair(client, nil)
+                })
+                return
+            }
 
             if method == "CONNECT" {
                 self.openUpstreamConnect(client: client, authority: target, leftover: leftover)

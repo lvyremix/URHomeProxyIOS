@@ -23,7 +23,8 @@ public sealed record DetectorEvaluationResult(
     bool? IsNative,
     string SingleExitProbes,
     ExitDiagnostics Diagnostics,
-    Dictionary<string, StageOutcome> Stages);
+    Dictionary<string, StageOutcome> Stages,
+    double? SpeedKbps = null);
 
 public interface IResidentialAnalyzer
 {
@@ -35,6 +36,9 @@ public interface IResidentialAnalyzer
         CancellationToken ct = default);
 
     Task<(string? Ip, double LatencyMs)> QuickExitProbeAsync(ProxyEndpoint proxy, CancellationToken ct = default);
+
+    Task<double?> MeasureDownloadSpeedAsync(ProxyEndpoint proxy, CancellationToken ct = default) =>
+        Task.FromResult<double?>(null);
 }
 
 public sealed partial class ResidentialAnalyzer : IResidentialAnalyzer
@@ -83,6 +87,30 @@ public sealed partial class ResidentialAnalyzer : IResidentialAnalyzer
         if (resp.StatusCode != 200) return (null, resp.ElapsedMs);
         var ip = ExtractIp(resp.Body);
         return (ip, resp.ElapsedMs);
+    }
+
+    public async Task<double?> MeasureDownloadSpeedAsync(ProxyEndpoint proxy, CancellationToken ct = default)
+    {
+        var targets = new (string Host, string Path)[]
+        {
+            ("speed.cloudflare.com", "/__down?bytes=524288"),
+            ("proof.ovh.net", "/files/1Mb.dat")
+        };
+        foreach (var (host, path) in targets)
+        {
+            try
+            {
+                var (status, bytesRead, secs) = await _probe.HttpsDownloadBenchmarkViaProxyAsync(
+                    proxy, host, path, 524288, TimeSpan.FromSeconds(12), ct);
+                if (status == 200 && bytesRead >= 16384)
+                    return Math.Round((bytesRead / 1024.0) / Math.Max(0.05, secs), 1);
+            }
+            catch
+            {
+                // Try fallback benchmark host
+            }
+        }
+        return null;
     }
 
     public async Task<DetectorEvaluationResult> AnalyzeAsync(
@@ -219,7 +247,49 @@ public sealed partial class ResidentialAnalyzer : IResidentialAnalyzer
         }
         else
         {
-            await EmitAsync(new StageOutcome("ipapi", "degraded", "unreachable", $"ip-api 暂时不可用（已跳过）：{ipApi.Error}", new()));
+            // Fallback to ipwho.is when ip-api is rate-limited or unreachable
+            var ipWho = await CheckIpWhoIsAsync(lockedIp!, ct);
+            if (ipWho.Status == "ok")
+            {
+                countryCode = ipWho.CountryCode;
+                region = ipWho.Region;
+                city = ipWho.City;
+                isp = ipWho.Isp;
+                org = ipWho.Org;
+                asn = ipWho.Asn;
+
+                var dcKw = IspCatalog.FindDatacenterKeyword(isp, org, asn);
+                if (criteria.RequireResidential && dcKw is not null)
+                {
+                    await EmitAsync(new StageOutcome("ipapi", "fail", "dc_keyword", $"ipwho.is 备援识别机房关键词 [{dcKw}] · {isp}", new() { ["isp"] = isp, ["keyword"] = dcKw, ["source"] = "ipwho.is" }));
+                    if (!runAllDiagnostics)
+                        return BuildFail("datacenter", $"运营商含机房关键词：{dcKw}（{isp}）", lockedIp, avgLatency, probesTag, stages, countryCode, region, city, isp, org, asn);
+                }
+                else if (!string.IsNullOrWhiteSpace(criteria.CountryCode) &&
+                         !string.IsNullOrWhiteSpace(countryCode) &&
+                         !countryCode.Equals(criteria.CountryCode, StringComparison.OrdinalIgnoreCase))
+                {
+                    await EmitAsync(new StageOutcome("ipapi", "fail", "country_mismatch", $"ipwho.is 国家不符：{countryCode}（目标 {criteria.CountryCode}）", new() { ["country_code"] = countryCode, ["source"] = "ipwho.is" }));
+                    if (!runAllDiagnostics)
+                        return BuildFail("country_mismatch", $"国家不符：{countryCode}（要求 {criteria.CountryCode}）", lockedIp, avgLatency, probesTag, stages, countryCode, region, city, isp, org, asn);
+                }
+                else if (!IspCatalog.MatchesSelectedIsps(isp, org, asn, criteria.Isps, criteria.CountryCode))
+                {
+                    await EmitAsync(new StageOutcome("ipapi", "fail", "isp_mismatch", $"ipwho.is 运营商不符：{isp}", new() { ["isp"] = isp, ["source"] = "ipwho.is" }));
+                    if (!runAllDiagnostics)
+                        return BuildFail("isp_mismatch", $"运营商不符：{isp}", lockedIp, avgLatency, probesTag, stages, countryCode, region, city, isp, org, asn);
+                }
+                else
+                {
+                    await EmitAsync(new StageOutcome("ipapi", "pass", "ipwho_fallback",
+                        $"[ipwho.is 备援] {countryCode} · {city ?? region ?? "-"} · {isp ?? org ?? "-"}",
+                        new() { ["country_code"] = countryCode, ["region"] = region, ["city"] = city, ["isp"] = isp, ["asn"] = asn, ["source"] = "ipwho.is" }));
+                }
+            }
+            else
+            {
+                await EmitAsync(new StageOutcome("ipapi", "degraded", "unreachable", $"ip-api 与 ipwho.is 均暂时不可用：{ipApi.Error}", new()));
+            }
         }
 
         // Stage 3: IPPure via proxy (authentic residential + native broadcast + fraudScore check)
@@ -406,14 +476,55 @@ public sealed partial class ResidentialAnalyzer : IResidentialAnalyzer
                 probesTag, diagnostics, stages);
         }
 
-        var isResidential = ipPureRes == true || (ipApi.Status == "ok" && !ipApi.Hosting && !ipApi.Proxy);
+        var isResidential = ipPureRes == true ||
+                            (pc.Status == "ok" && (
+                                string.Equals(pc.Type, "Residential", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(pc.Type, "Wireless", StringComparison.OrdinalIgnoreCase) ||
+                                (string.Equals(pc.Type, "Business", StringComparison.OrdinalIgnoreCase) && IspCatalog.IsAllowedHomeBusinessIsp(pc.Provider ?? isp)))) ||
+                            (ipApi.Status == "ok" && !ipApi.Hosting && !ipApi.Proxy);
+
+        var hasAnyResidentialDetectorOk = ipPure.Status == "ok" || pc.Status == "ok" || ipApi.Status == "ok";
+        if (criteria.RequireResidential && !hasAnyResidentialDetectorOk)
+        {
+            await EmitAsync(new StageOutcome("consensus", "fail", "all_detectors_failed",
+                "所有住宅属性检测源（ip-api / IPPure / proxycheck）均失败或超时，拒绝盲目放行", new()));
+            return BuildFail("detector_failed", "所有住宅检测源均请求超时或受限，已拦截避免误放行机房 IP",
+                lockedIp, avgLatency, probesTag, stages, countryCode, region, city, isp, org, asn);
+        }
+
+        // Strict measurement discipline: if IPPure/proxycheck both failed, ip-api alone cannot override empty ISP
+        if (criteria.RequireResidential && ipPure.Status != "ok" && pc.Status != "ok" && !isResidential)
+        {
+            return BuildFail("detector_failed", "缺少有效住宅属性证据，拒绝放行",
+                lockedIp, avgLatency, probesTag, stages, countryCode, region, city, isp, org, asn);
+        }
+
+        // Optional Stage 5: Real download throughput gate
+        double? speedKbps = null;
+        if (!runAllDiagnostics && criteria.MinSpeedKbps > 0)
+        {
+            speedKbps = await MeasureDownloadSpeedAsync(proxy, ct);
+            if (!speedKbps.HasValue || speedKbps.Value < criteria.MinSpeedKbps)
+            {
+                var got = speedKbps.HasValue ? $"{speedKbps.Value:F0} KB/s" : "测速失败";
+                await EmitAsync(new StageOutcome("speed", "fail", "too_slow",
+                    $"实测下载速率未达标：{got}（要求 ≥{criteria.MinSpeedKbps} KB/s）",
+                    new() { ["speed_kbps"] = speedKbps, ["min_speed_kbps"] = criteria.MinSpeedKbps }));
+                return BuildFail("unstable", $"下载速率过慢：{got}（要求 ≥{criteria.MinSpeedKbps} KB/s）",
+                    lockedIp, avgLatency, probesTag, stages, countryCode, region, city, isp, org, asn);
+            }
+            await EmitAsync(new StageOutcome("speed", "pass", null,
+                $"实测下载速率 {speedKbps.Value:F0} KB/s ✓",
+                new() { ["speed_kbps"] = speedKbps }));
+        }
+
         bool? isNative = ipPureBroadcast.HasValue ? !ipPureBroadcast.Value : null;
 
         return new DetectorEvaluationResult(
             true, "qualified", "全部家宽与纯净度检测通过",
             lockedIp, countryCode ?? criteria.CountryCode, region, city, isp, org, asn,
             avgLatency, purityScore, isResidential, isNative,
-            probesTag, diagnostics, stages);
+            probesTag, diagnostics, stages, speedKbps);
     }
 
     private static DetectorEvaluationResult BuildFail(
@@ -425,6 +536,7 @@ public sealed partial class ResidentialAnalyzer : IResidentialAnalyzer
             stages);
 
     private sealed record IpApiResult(string Status, string? Error, string? CountryCode, string? Region, string? City, string? Isp, string? Org, string? Asn, bool Hosting, bool Proxy, bool Mobile);
+    private sealed record IpWhoIsResult(string Status, string? Error, string? CountryCode, string? Region, string? City, string? Isp, string? Org, string? Asn);
     private sealed record IpPureResult(string Status, string? Error, string? Ip, bool? IsResidential, bool? IsBroadcast, int? FraudScore, string? CountryCode, string? AsOrg, string? Asn, string? City, string? Region);
     private sealed record ProxyCheckResult(string Status, string? Error, string? ProxyFlag, string? Type, int? Risk, string? Provider);
     private sealed record ScamalyticsResult(string Status, string? Error, int? Score, string[] Blacklists, bool IsServer);
@@ -455,6 +567,38 @@ public sealed partial class ResidentialAnalyzer : IResidentialAnalyzer
         catch (Exception ex)
         {
             return new("error", ex.Message, null, null, null, null, null, null, false, false, false);
+        }
+    }
+
+    private async Task<IpWhoIsResult> CheckIpWhoIsAsync(string ip, CancellationToken ct)
+    {
+        try
+        {
+            var text = await _directHttp.GetStringAsync($"https://ipwho.is/{Uri.EscapeDataString(ip)}", ct);
+            using var doc = JsonDocument.Parse(text);
+            var root = doc.RootElement;
+            if (root.TryGetProperty("success", out var suc) && suc.ValueKind == JsonValueKind.False)
+                return new("error", GetStr(root, "message") ?? "ipwho.is failed", null, null, null, null, null, null);
+
+            string? isp = null, org = null, asn = null;
+            if (root.TryGetProperty("connection", out var conn) && conn.ValueKind == JsonValueKind.Object)
+            {
+                isp = GetStr(conn, "isp");
+                org = GetStr(conn, "org");
+                var asnNum = conn.TryGetProperty("asn", out var ap) ? ap.ToString() : null;
+                if (!string.IsNullOrEmpty(asnNum))
+                    asn = asnNum.All(char.IsDigit) ? "AS" + asnNum : asnNum;
+            }
+
+            return new("ok", null,
+                GetStr(root, "country_code")?.ToUpperInvariant(),
+                GetStr(root, "region"),
+                GetStr(root, "city"),
+                isp, org, asn);
+        }
+        catch (Exception ex)
+        {
+            return new("error", ex.Message, null, null, null, null, null, null);
         }
     }
 

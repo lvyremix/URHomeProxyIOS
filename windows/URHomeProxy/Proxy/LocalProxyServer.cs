@@ -26,6 +26,9 @@ public sealed class LocalProxyServer : IAsyncDisposable
     private volatile string? _lockedCountry;
     private volatile string _driftStatus = "idle";
     private DateTimeOffset? _lastDriftCheck;
+    private volatile bool _killSwitchEnabled = true;
+    private volatile bool _killSwitchTripped;
+    private volatile string? _killSwitchReason;
 
     private int _port = 18790;
     private bool _lanShare;
@@ -54,7 +57,36 @@ public sealed class LocalProxyServer : IAsyncDisposable
         _lockedIp = lockedIp;
         _lockedCountry = lockedCountry;
         _driftStatus = proxy is null ? "idle" : "locked";
+        if (proxy is not null)
+        {
+            _killSwitchTripped = false;
+            _killSwitchReason = null;
+        }
     }
+
+    public void SetKillSwitchEnabled(bool enabled)
+    {
+        _killSwitchEnabled = enabled;
+        if (!enabled)
+        {
+            _killSwitchTripped = false;
+            _killSwitchReason = null;
+        }
+    }
+
+    public void TripKillSwitch(string reason)
+    {
+        _killSwitchTripped = true;
+        _killSwitchReason = reason;
+    }
+
+    public void ResetKillSwitch()
+    {
+        _killSwitchTripped = false;
+        _killSwitchReason = null;
+    }
+
+    public bool IsKillSwitchTripped => _killSwitchEnabled && _killSwitchTripped;
 
     public void SetDriftStatus(string status)
     {
@@ -77,7 +109,10 @@ public sealed class LocalProxyServer : IAsyncDisposable
         Interlocked.Read(ref _speedUpBps),
         Interlocked.Read(ref _speedDownBps),
         _driftStatus,
-        _lastDriftCheck);
+        _lastDriftCheck,
+        _killSwitchEnabled,
+        _killSwitchTripped,
+        _killSwitchReason);
 
     public Task StartAsync(int port, bool lanShare)
     {
@@ -293,7 +328,10 @@ public sealed class LocalProxyServer : IAsyncDisposable
             using var upstreamConn = await DialTargetAsync(host, port, ct);
             if (upstreamConn is null)
             {
-                await WriteHttpErrorAsync(clientStream, 502, "Bad Gateway - Residential Proxy Unavailable", ct);
+                if (IsKillSwitchTripped && _router.Decide(host) == RouteAction.Proxy)
+                    await WriteHttpErrorAsync(clientStream, 503, "Kill Switch Active - Residential Exit Protected", ct);
+                else
+                    await WriteHttpErrorAsync(clientStream, 502, "Bad Gateway - Residential Proxy Unavailable", ct);
                 return;
             }
 
@@ -317,8 +355,19 @@ public sealed class LocalProxyServer : IAsyncDisposable
 
         var action = _router.Decide(uri.Host);
         var upstream = _upstream;
-        if (action == RouteAction.Proxy && upstream is not null)
+        if (action == RouteAction.Proxy)
         {
+            if (IsKillSwitchTripped)
+            {
+                await WriteHttpErrorAsync(clientStream, 503, "Kill Switch Active - Residential Exit Protected", ct);
+                return;
+            }
+            if (upstream is null)
+            {
+                await WriteHttpErrorAsync(clientStream, 502, "Bad Gateway - Residential Proxy Unavailable", ct);
+                return;
+            }
+
             // Forward plain HTTP request directly to upstream HTTP proxy with preemptive Proxy-Authorization
             using var tcp = new TcpClient { NoDelay = true };
             using var dialCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -401,7 +450,7 @@ public sealed class LocalProxyServer : IAsyncDisposable
             }
         }
 
-        if (upstream is null) return null;
+        if (IsKillSwitchTripped || upstream is null) return null;
 
         var proxyTcp = new TcpClient { NoDelay = true };
         try

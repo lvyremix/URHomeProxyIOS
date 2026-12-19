@@ -50,60 +50,98 @@ public static class ProxyExporters
     }
 
     public static string BuildBase64Subscription(LockedResidentialResult r) =>
-        Convert.ToBase64String(Encoding.UTF8.GetBytes(FormatUriLine(r)));
+        BuildBase64Subscription([r]);
+
+    public static string BuildBase64Subscription(IReadOnlyList<LockedResidentialResult> nodes)
+    {
+        var lines = nodes.Select(FormatUriLine);
+        return Convert.ToBase64String(Encoding.UTF8.GetBytes(string.Join("\n", lines)));
+    }
 
     /// <summary>
     /// Clash / Mihomo / FlClash / Stash YAML config (tls MUST be false on URnetwork HTTP port 7xxx).
     /// </summary>
-    public static string BuildClashYaml(LockedResidentialResult r)
+    public static string BuildClashYaml(LockedResidentialResult r) =>
+        BuildClashYaml([r]);
+
+    public static string BuildClashYaml(IReadOnlyList<LockedResidentialResult> nodes)
     {
-        var name = BuildNodeName(r);
-        return $"""
-            # URHomeProxy 家宽锁定导出（内含代理鉴权 Token，请勿外传）
-            mixed-port: 7890
-            allow-lan: false
-            mode: rule
-            log-level: info
-            proxies:
-              - name: "{name}"
-                type: http
-                server: {r.Proxy.ProxyHost}
-                port: {r.Proxy.HttpProxyPort}
-                username: "{r.Proxy.AuthToken}"
-                password: "x"
-                tls: false
-            proxy-groups:
-              - name: "UR-家宽锁定"
-                type: select
-                proxies:
-                  - "{name}"
-                  - DIRECT
-            rules:
-              - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
-              - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
-              - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve
-              - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
-              - DOMAIN-SUFFIX,local,DIRECT
-              - MATCH,UR-家宽锁定
-            """;
+        var sb = new StringBuilder();
+        sb.AppendLine("# URHomeProxy v1.1.0 家宽锁定导出（内含代理鉴权 Token，请勿外传）");
+        sb.AppendLine("mixed-port: 7890");
+        sb.AppendLine("allow-lan: false");
+        sb.AppendLine("mode: rule");
+        sb.AppendLine("log-level: info");
+        sb.AppendLine("proxies:");
+
+        var names = new List<string>();
+        var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < nodes.Count; i++)
+        {
+            var r = nodes[i];
+            var baseName = BuildNodeName(r);
+            var name = usedNames.Add(baseName) ? baseName : $"{baseName}-{i + 1}";
+            names.Add(name);
+            sb.AppendLine($"  - name: \"{name}\"");
+            sb.AppendLine("    type: http");
+            sb.AppendLine($"    server: {r.Proxy.ProxyHost}");
+            sb.AppendLine($"    port: {r.Proxy.HttpProxyPort}");
+            sb.AppendLine($"    username: \"{r.Proxy.AuthToken}\"");
+            sb.AppendLine("    password: \"x\"");
+            sb.AppendLine("    tls: false");
+        }
+
+        sb.AppendLine("proxy-groups:");
+        sb.AppendLine("  - name: \"UR-家宽手动选择\"");
+        sb.AppendLine("    type: select");
+        sb.AppendLine("    proxies:");
+        if (names.Count > 1)
+            sb.AppendLine("      - \"UR-家宽自动优选\"");
+        foreach (var n in names)
+            sb.AppendLine($"      - \"{n}\"");
+        sb.AppendLine("      - DIRECT");
+
+        if (names.Count > 1)
+        {
+            sb.AppendLine("  - name: \"UR-家宽自动优选\"");
+            sb.AppendLine("    type: url-test");
+            sb.AppendLine("    url: https://www.gstatic.com/generate_204");
+            sb.AppendLine("    interval: 300");
+            sb.AppendLine("    proxies:");
+            foreach (var n in names)
+                sb.AppendLine($"      - \"{n}\"");
+        }
+
+        sb.AppendLine("rules:");
+        sb.AppendLine("  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve");
+        sb.AppendLine("  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve");
+        sb.AppendLine("  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve");
+        sb.AppendLine("  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve");
+        sb.AppendLine("  - DOMAIN-SUFFIX,local,DIRECT");
+        sb.AppendLine("  - MATCH,UR-家宽手动选择");
+        return sb.ToString();
     }
 
     public static string FormatSurgeLine(LockedResidentialResult r) =>
         $"{BuildNodeName(r)} = http, {r.Proxy.ProxyHost}, {r.Proxy.HttpProxyPort}, username={r.Proxy.AuthToken}, password=x";
 
-    public static string BuildSurgeConf(LockedResidentialResult r)
+    public static string BuildSurgeConf(LockedResidentialResult r) =>
+        BuildSurgeConf([r]);
+
+    public static string BuildSurgeConf(IReadOnlyList<LockedResidentialResult> nodes)
     {
-        var name = BuildNodeName(r);
+        var proxyLines = nodes.Select(FormatSurgeLine);
+        var names = nodes.Select(BuildNodeName).ToList();
         return $"""
             [General]
             loglevel = notify
             skip-proxy = 127.0.0.1, 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, localhost, *.local
 
             [Proxy]
-            {FormatSurgeLine(r)}
+            {string.Join("\n", proxyLines)}
 
             [Proxy Group]
-            UR-家宽锁定 = select, {name}, DIRECT
+            UR-家宽锁定 = select, {string.Join(", ", names)}, DIRECT
 
             [Rule]
             FINAL,UR-家宽锁定
@@ -116,25 +154,26 @@ public static class ProxyExporters
     public static string FormatQuantumultXLine(LockedResidentialResult r) =>
         $"http={r.Proxy.ProxyHost}:{r.Proxy.HttpProxyPort}, username={r.Proxy.AuthToken}, password=x, tag={BuildNodeName(r)}";
 
-    public static string BuildSingBoxJson(LockedResidentialResult r)
+    public static string BuildSingBoxJson(LockedResidentialResult r) =>
+        BuildSingBoxJson([r]);
+
+    public static string BuildSingBoxJson(IReadOnlyList<LockedResidentialResult> nodes)
     {
-        var config = new
+        var outbounds = new List<object>();
+        foreach (var r in nodes)
         {
-            outbounds = new object[]
+            outbounds.Add(new
             {
-                new
-                {
-                    type = "http",
-                    tag = BuildNodeName(r),
-                    server = r.Proxy.ProxyHost,
-                    server_port = r.Proxy.HttpProxyPort,
-                    username = r.Proxy.AuthToken,
-                    password = "x"
-                },
-                new { type = "direct", tag = "direct" }
-            }
-        };
-        return JsonSerializer.Serialize(config, new JsonSerializerOptions { WriteIndented = true });
+                type = "http",
+                tag = BuildNodeName(r),
+                server = r.Proxy.ProxyHost,
+                server_port = r.Proxy.HttpProxyPort,
+                username = r.Proxy.AuthToken,
+                password = "x"
+            });
+        }
+        outbounds.Add(new { type = "direct", tag = "direct" });
+        return JsonSerializer.Serialize(new { outbounds }, new JsonSerializerOptions { WriteIndented = true });
     }
 
     public static string BuildPacScript(string lanHost, int proxyPort, bool smartBypass)

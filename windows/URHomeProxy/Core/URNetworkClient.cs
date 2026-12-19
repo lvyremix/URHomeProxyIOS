@@ -1,4 +1,6 @@
+using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using URHomeProxy.Data;
@@ -21,15 +23,19 @@ public sealed class URNetworkApiException : Exception
 
 public interface IURNetworkClient
 {
+    void ConfigureBootstrapProxy(string? bootstrapProxyUrl) { }
     Task<List<CountryOption>> GetLocationsAsync(CancellationToken ct = default);
+    Task<List<CountryOption>> SearchLocationsAsync(string query, string rankMode = "speed", CancellationToken ct = default);
     Task<(string ByJwt, string? SessionId)> RedeemAuthCodeAsync(string authCode, CancellationToken ct = default);
     Task<string> CreateApiKeyAsync(string byJwt, string name = "URHomeProxy", CancellationToken ct = default);
     Task<string> CreateGuestJwtAsync(CancellationToken ct = default);
+    Task<(string Token, string AuthMode, string NetworkName, string? SeedPhrase)> CreateAutoAccountAsync(CancellationToken ct = default);
+    Task<AccountBalance?> GetBalanceAsync(string token, CancellationToken ct = default);
     Task<bool> RevokeSessionAsync(string token, string? sessionId = null, CancellationToken ct = default);
     Task<(string? Email, string? NetworkName)> GetUserAsync(string token, CancellationToken ct = default);
     Task<(List<ProxyEndpoint> Proxies, bool PlanPro)> ListProxiesAsync(string token, CancellationToken ct = default);
     Task<List<ProviderCandidate>> FindProvidersAsync(string token, string locationId, IReadOnlyCollection<string>? excludeClientIds = null, int count = 200, CancellationToken ct = default);
-    Task<ProxyEndpoint> CreateProxyAsync(string token, string? locationId, string? providerClientId, string description, CancellationToken ct = default);
+    Task<ProxyEndpoint> CreateProxyAsync(string token, string? locationId, string? providerClientId, string description, bool proNativeResidentialLock = false, CancellationToken ct = default);
     Task RemoveClientAsync(string token, string clientId, CancellationToken ct = default);
 }
 
@@ -37,17 +43,42 @@ public sealed class URNetworkClient : IURNetworkClient
 {
     public const string DefaultBaseUrl = "https://api.bringyour.com";
 
-    private readonly HttpClient _http;
+    private readonly bool _ownsHttp;
+    private volatile HttpClient _http;
     private readonly string _baseUrl;
 
     public URNetworkClient(HttpClient? httpClient = null, string baseUrl = DefaultBaseUrl)
     {
         _baseUrl = baseUrl.TrimEnd('/');
-        _http = httpClient ?? new HttpClient(new SocketsHttpHandler
+        _ownsHttp = httpClient is null;
+        _http = httpClient ?? BuildHttpClient(null);
+    }
+
+    public void ConfigureBootstrapProxy(string? bootstrapProxyUrl)
+    {
+        if (!_ownsHttp) return;
+        var next = BuildHttpClient(bootstrapProxyUrl);
+        var prev = Interlocked.Exchange(ref _http, next);
+        try { prev.Dispose(); } catch { }
+    }
+
+    private static HttpClient BuildHttpClient(string? bootstrapProxyUrl)
+    {
+        var handler = new SocketsHttpHandler
         {
             PooledConnectionLifetime = TimeSpan.FromMinutes(2),
             ConnectTimeout = TimeSpan.FromSeconds(10),
-        })
+        };
+        if (!string.IsNullOrWhiteSpace(bootstrapProxyUrl) && Uri.TryCreate(bootstrapProxyUrl.Trim(), UriKind.Absolute, out var proxyUri))
+        {
+            handler.Proxy = new WebProxy(proxyUri);
+            handler.UseProxy = true;
+        }
+        else
+        {
+            handler.UseProxy = false;
+        }
+        return new HttpClient(handler)
         {
             Timeout = TimeSpan.FromSeconds(30)
         };
@@ -86,6 +117,61 @@ public sealed class URNetworkClient : IURNetworkClient
         }
 
         return CountryCatalog.SortCountries(byCode.Values);
+    }
+
+    public async Task<List<CountryOption>> SearchLocationsAsync(string query, string rankMode = "speed", CancellationToken ct = default)
+    {
+        var q = (query ?? "").Trim();
+        using var doc = await SendJsonAsync(
+            HttpMethod.Post,
+            "/network/find-provider-locations",
+            null,
+            new { query = q, rank_mode = string.IsNullOrWhiteSpace(rankMode) ? "speed" : rankMode },
+            ct);
+
+        if (!doc.RootElement.TryGetProperty("locations", out var locs) || locs.ValueKind != JsonValueKind.Array)
+            return [];
+
+        var results = new List<CountryOption>();
+        foreach (var item in locs.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object) continue;
+            var locType = GetString(item, "location_type").ToLowerInvariant();
+            if (locType is not ("country" or "region" or "city")) continue;
+
+            var locId = GetString(item, "location_id");
+            var cc = GetString(item, "country_code").ToUpperInvariant();
+            var name = GetString(item, "name");
+            var region = NullIfEmpty(GetString(item, "region"));
+            var city = NullIfEmpty(GetString(item, "city"));
+            var count = GetInt(item, "provider_count");
+            if (string.IsNullOrEmpty(locId) || cc.Length != 2) continue;
+
+            var cnBase = CountryCatalog.GetChineseName(cc, GetString(item, "country"));
+            var displayLabel = locType switch
+            {
+                "country" => cnBase,
+                "region" => $"{cnBase} · {name} (州/省)",
+                "city" => string.IsNullOrEmpty(region) ? $"{cnBase} · {name} (城市)" : $"{cnBase} · {name}, {region}",
+                _ => cnBase
+            };
+
+            results.Add(new CountryOption(
+                locId,
+                cc,
+                string.IsNullOrEmpty(name) ? cc : name,
+                displayLabel,
+                count,
+                locType == "country" && CountryCatalog.PinnedCodes.Contains(cc),
+                locType,
+                region,
+                city));
+        }
+
+        return results
+            .OrderByDescending(x => x.LocationType == "country")
+            .ThenByDescending(x => x.ProviderCount)
+            .ToList();
     }
 
     public async Task<(string ByJwt, string? SessionId)> RedeemAuthCodeAsync(string authCode, CancellationToken ct = default)
@@ -142,6 +228,75 @@ public sealed class URNetworkClient : IURNetworkClient
             if (!string.IsNullOrEmpty(jwt)) return jwt;
         }
         throw new URNetworkApiException("未能获取访客凭证，请使用 ur.io 账号授权码登录", "auth");
+    }
+
+    public async Task<(string Token, string AuthMode, string NetworkName, string? SeedPhrase)> CreateAutoAccountAsync(CancellationToken ct = default)
+    {
+        const string alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
+        var suffix = new char[8];
+        for (var i = 0; i < suffix.Length; i++)
+            suffix[i] = alphabet[RandomNumberGenerator.GetInt32(alphabet.Length)];
+        var name = "urhp" + new string(suffix);
+
+        using var doc = await SendJsonAsync(
+            HttpMethod.Post,
+            "/auth/network-create",
+            null,
+            new
+            {
+                terms = true,
+                network_name = name,
+                user_name = name,
+                product_updates = false
+            },
+            ct);
+
+        if (doc.RootElement.TryGetProperty("verification_required", out var vr) && vr.ValueKind != JsonValueKind.Null)
+            throw new URNetworkApiException("自动建号触发验证限制，请稍后重试或手动使用授权码登录", "auth");
+
+        var seed = NullIfEmpty(GetString(doc.RootElement, "seedphrase"));
+        string jwt = "";
+        string netName = name;
+        if (doc.RootElement.TryGetProperty("network", out var net) && net.ValueKind == JsonValueKind.Object)
+        {
+            jwt = GetString(net, "by_jwt");
+            var returnedName = GetString(net, "network_name");
+            if (!string.IsNullOrEmpty(returnedName)) netName = returnedName;
+        }
+
+        if (string.IsNullOrEmpty(jwt))
+            throw new URNetworkApiException("自动建号返回缺少 JWT，可能触发频率限制", "api");
+
+        try
+        {
+            var apiKey = await CreateApiKeyAsync(jwt, "URHomeProxy-Pool", ct);
+            return (apiKey, "auto", netName, seed);
+        }
+        catch
+        {
+            return (jwt, "auto", netName, seed);
+        }
+    }
+
+    public async Task<AccountBalance?> GetBalanceAsync(string token, CancellationToken ct = default)
+    {
+        try
+        {
+            using var doc = await SendJsonAsync(HttpMethod.Get, "/subscription/balance", token, null, ct);
+            var root = doc.RootElement;
+            var total = GetLong(root, "start_balance_byte_count");
+            var left = GetLong(root, "balance_byte_count");
+            var open = GetLong(root, "open_transfer_byte_count");
+            var available = Math.Max(0L, left - open);
+            var planLabel = NullIfEmpty(GetString(root, "plan_label"));
+            if (string.IsNullOrEmpty(planLabel) && root.TryGetProperty("price_tier", out var pt) && pt.ValueKind == JsonValueKind.Object)
+                planLabel = NullIfEmpty(GetString(pt, "name"));
+            return new AccountBalance(available, total, open, planLabel);
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     public async Task<string?> TryGetCurrentSessionIdAsync(string token, CancellationToken ct = default)
@@ -303,6 +458,7 @@ public sealed class URNetworkClient : IURNetworkClient
         string? locationId,
         string? providerClientId,
         string description,
+        bool proNativeResidentialLock = false,
         CancellationToken ct = default)
     {
         object connectTarget;
@@ -313,12 +469,36 @@ public sealed class URNetworkClient : IURNetworkClient
         else
             throw new ArgumentException("Either locationId or providerClientId must be provided.");
 
-        // Combine Muse-UR provider locking with urnetwork-reroll SINGLE_EXIT_PROFILE (window_size 1/1/1)
-        var body = new
+        // Combine Muse-UR provider locking with urnetwork-reroll SINGLE_EXIT_PROFILE (window_size 1/1/1).
+        // Upstream strictly forbids combining unique_exit=true with a single provider client_id!
+        object proxyConfig;
+        if (proNativeResidentialLock && string.IsNullOrWhiteSpace(providerClientId))
         {
-            description = string.IsNullOrWhiteSpace(description) ? "URHomeProxy Residential" : description,
-            device_spec = "resident proxy",
-            proxy_config = new
+            proxyConfig = new
+            {
+                enable_wg = false,
+                unique_exit = true,
+                unique_exit_replace = "strict",
+                exit_class = "residential",
+                initial_device_state = new
+                {
+                    location = new { connect_location_id = connectTarget },
+                    performance_profile = new
+                    {
+                        window_type = "quality",
+                        window_size = new
+                        {
+                            window_size_min = 1,
+                            window_size_max = 1,
+                            window_size_hard_max = 1
+                        }
+                    }
+                }
+            };
+        }
+        else
+        {
+            proxyConfig = new
             {
                 enable_wg = false,
                 initial_device_state = new
@@ -335,7 +515,14 @@ public sealed class URNetworkClient : IURNetworkClient
                         }
                     }
                 }
-            }
+            };
+        }
+
+        var body = new
+        {
+            description = string.IsNullOrWhiteSpace(description) ? "URHomeProxy Residential" : description,
+            device_spec = "resident proxy",
+            proxy_config = proxyConfig
         };
 
         using var doc = await SendJsonAsync(HttpMethod.Post, "/network/auth-client", token, body, ct);
@@ -463,6 +650,10 @@ public sealed class URNetworkClient : IURNetworkClient
     public static string ClassifyError(string message, int statusCode)
     {
         var lower = (message ?? "").ToLowerInvariant();
+        if (lower.Contains("upgrade_required") || lower.Contains("ur pro feature") || lower.Contains("residential-only exits are a ur pro"))
+            return "upgrade_required";
+        if (lower.Contains("no_unique_supply") || lower.Contains("no_residential_supply") || lower.Contains("no residential exit") || lower.Contains("no unique exit"))
+            return "no_pro_supply";
         if (lower.Contains("limit of 1 active proxy") || lower.Contains("active proxy is reached") || lower.Contains("client_limit"))
             return "slot_full";
         if (statusCode == 429 || lower.Contains("new proxies a minute") || lower.Contains("proxies a minute") ||
@@ -483,6 +674,15 @@ public sealed class URNetworkClient : IURNetworkClient
         if (err.ValueKind == JsonValueKind.String) return err.GetString() ?? "";
         if (err.ValueKind == JsonValueKind.Object)
         {
+            if (err.TryGetProperty("upgrade_required", out var ur) && ur.ValueKind == JsonValueKind.True)
+            {
+                var uMsg = GetString(err, "message");
+                return string.IsNullOrEmpty(uMsg) ? "upgrade_required" : $"upgrade_required: {uMsg}";
+            }
+            if (err.TryGetProperty("no_unique_supply", out var nus) && nus.ValueKind == JsonValueKind.True)
+                return "no_unique_supply";
+            if (err.TryGetProperty("no_residential_supply", out var nrs) && nrs.ValueKind == JsonValueKind.True)
+                return "no_residential_supply";
             var msg = GetString(err, "message");
             if (!string.IsNullOrEmpty(msg)) return msg;
             var code = GetString(err, "code");
@@ -500,6 +700,14 @@ public sealed class URNetworkClient : IURNetworkClient
 
     private static int GetInt(JsonElement el, string prop) =>
         el.ValueKind == JsonValueKind.Object && el.TryGetProperty(prop, out var v) && v.TryGetInt32(out var n) ? n : 0;
+
+    private static long GetLong(JsonElement el, string prop)
+    {
+        if (el.ValueKind != JsonValueKind.Object || !el.TryGetProperty(prop, out var v)) return 0L;
+        if (v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var n)) return n;
+        if (v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out var d)) return (long)d;
+        return 0L;
+    }
 
     private static int? GetNullableInt(JsonElement el, string prop) =>
         el.ValueKind == JsonValueKind.Object && el.TryGetProperty(prop, out var v) && v.TryGetInt32(out var n) ? n : null;

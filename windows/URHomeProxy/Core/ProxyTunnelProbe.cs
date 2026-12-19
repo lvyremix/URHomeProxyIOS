@@ -17,6 +17,15 @@ public interface IProxyProbe
         TimeSpan timeout,
         Dictionary<string, string>? extraHeaders = null,
         CancellationToken ct = default);
+
+    Task<(int StatusCode, long BytesRead, double TransferSeconds)> HttpsDownloadBenchmarkViaProxyAsync(
+        ProxyEndpoint proxy,
+        string targetHost,
+        string path,
+        int maxBytes,
+        TimeSpan timeout,
+        CancellationToken ct = default) =>
+        Task.FromResult((0, 0L, 0.0));
 }
 
 /// <summary>
@@ -122,6 +131,100 @@ public sealed class ProxyTunnelProbe : IProxyProbe
             bodyBytes = DecodeChunked(bodyBytes);
 
         return new ProxyProbeResponse(statusCode, Encoding.UTF8.GetString(bodyBytes), sw.Elapsed.TotalMilliseconds);
+    }
+
+    public async Task<(int StatusCode, long BytesRead, double TransferSeconds)> HttpsDownloadBenchmarkViaProxyAsync(
+        ProxyEndpoint proxy,
+        string targetHost,
+        string path,
+        int maxBytes,
+        TimeSpan timeout,
+        CancellationToken ct = default)
+    {
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        linkedCts.CancelAfter(timeout);
+        var token = linkedCts.Token;
+
+        using var tcp = new TcpClient { NoDelay = true };
+        await tcp.ConnectAsync(proxy.ProxyHost, proxy.HttpProxyPort, token);
+
+        using var netStream = tcp.GetStream();
+        var connectReq =
+            $"CONNECT {targetHost}:443 HTTP/1.1\r\n" +
+            $"Host: {targetHost}:443\r\n" +
+            $"Proxy-Authorization: {BuildBasicProxyAuthHeader(proxy.AuthToken)}\r\n" +
+            "Proxy-Connection: keep-alive\r\n\r\n";
+        await netStream.WriteAsync(Encoding.ASCII.GetBytes(connectReq), token);
+        await netStream.FlushAsync(token);
+
+        var headBytes = await ReadUntilHeaderEndAsync(netStream, token);
+        var statusLine = Encoding.Latin1.GetString(headBytes).Split("\r\n", 2)[0];
+        if (!statusLine.Contains(" 200 ", StringComparison.Ordinal))
+            return (0, 0L, 0.0);
+
+        using var ssl = new SslStream(netStream, leaveInnerStreamOpen: false);
+        await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = targetHost }, token);
+
+        var httpReq =
+            $"GET {path} HTTP/1.1\r\n" +
+            $"Host: {targetHost}\r\n" +
+            "User-Agent: curl/8.7.1\r\n" +
+            "Accept-Encoding: identity\r\n" +
+            "Connection: close\r\n\r\n";
+        await ssl.WriteAsync(Encoding.ASCII.GetBytes(httpReq), token);
+        await ssl.FlushAsync(token);
+
+        var buf = new byte[32768];
+        using var hdrBuf = new MemoryStream();
+        var headerEnd = -1;
+        long bytesRead = 0;
+
+        while (hdrBuf.Length < 16384 && headerEnd < 0)
+        {
+            var n = await ssl.ReadAsync(buf, token);
+            if (n <= 0) return (0, 0L, 0.0);
+            hdrBuf.Write(buf, 0, n);
+            var arr = hdrBuf.ToArray();
+            headerEnd = IndexOfHeaderSeparator(arr);
+            if (headerEnd >= 0)
+            {
+                var headerText = Encoding.Latin1.GetString(arr, 0, headerEnd);
+                var firstLine = headerText.Split("\r\n", 2)[0];
+                var parts = firstLine.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                var statusCode = parts.Length >= 2 && int.TryParse(parts[1], out var sc) ? sc : 0;
+                if (statusCode != 200)
+                    return (statusCode, 0L, 0.0);
+
+                var initialBodyLen = arr.Length - (headerEnd + 4);
+                var transferSw = Stopwatch.StartNew();
+                if (initialBodyLen > 0)
+                    bytesRead = Math.Min(initialBodyLen, maxBytes);
+
+                while (bytesRead < maxBytes)
+                {
+                    int readN;
+                    try
+                    {
+                        readN = await ssl.ReadAsync(buf, token);
+                    }
+                    catch (OperationCanceledException) when (bytesRead > 0)
+                    {
+                        break;
+                    }
+                    catch (IOException) when (bytesRead > 0)
+                    {
+                        break;
+                    }
+                    if (readN <= 0) break;
+                    bytesRead += Math.Min(readN, maxBytes - bytesRead);
+                }
+
+                transferSw.Stop();
+                return (200, bytesRead, Math.Max(0.05, transferSw.Elapsed.TotalSeconds));
+            }
+        }
+
+        return (0, 0L, 0.0);
     }
 
     private static async Task<byte[]> ReadUntilHeaderEndAsync(Stream stream, CancellationToken ct)

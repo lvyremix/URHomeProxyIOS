@@ -4,12 +4,14 @@ public enum URNetworkError: LocalizedError {
     case auth(String)
     case slotFull(String)
     case rateLimited(String)
+    case upgradeRequired(String)
+    case noProSupply(String)
     case api(String)
     case network(String)
 
     public var errorDescription: String? {
         switch self {
-        case .auth(let m), .slotFull(let m), .rateLimited(let m), .api(let m), .network(let m):
+        case .auth(let m), .slotFull(let m), .rateLimited(let m), .upgradeRequired(let m), .noProSupply(let m), .api(let m), .network(let m):
             return m
         }
     }
@@ -48,6 +50,100 @@ public final class URNetworkClient: Sendable {
             byCode[cc] = opt
         }
         return CountryCatalog.sort(Array(byCode.values))
+    }
+
+    public func searchLocations(query: String, rankMode: String = "speed") async throws -> [CountryOption] {
+        let dict = try await requestJSON(
+            method: "POST",
+            path: "/network/find-provider-locations",
+            token: nil,
+            body: ["query": query.trimmingCharacters(in: .whitespacesAndNewlines), "rank_mode": rankMode]
+        )
+        guard let list = dict["locations"] as? [[String: Any]] else { return [] }
+        var results: [CountryOption] = []
+        for item in list {
+            let locType = ((item["location_type"] as? String) ?? "").lowercased()
+            guard locType == "country" || locType == "region" || locType == "city",
+                  let locId = item["location_id"] as? String, !locId.isEmpty,
+                  let cc = (item["country_code"] as? String)?.uppercased(), cc.count == 2 else { continue }
+            let name = (item["name"] as? String) ?? cc
+            let region = item["region"] as? String
+            let count = (item["provider_count"] as? Int) ?? Int((item["provider_count"] as? Double) ?? 0)
+            let cnBase = CountryCatalog.chineseName(for: cc, fallback: (item["country"] as? String) ?? name)
+            let label: String
+            switch locType {
+            case "region": label = "\(cnBase) · \(name)"
+            case "city": label = region.map { "\(cnBase) · \(name), \($0)" } ?? "\(cnBase) · \(name)"
+            default: label = cnBase
+            }
+            results.append(CountryOption(
+                locationId: locId,
+                countryCode: cc,
+                name: name,
+                chineseName: label,
+                providerCount: count,
+                pinned: locType == "country" && CountryCatalog.pinnedCodes.contains(cc),
+                locationType: locType,
+                region: region
+            ))
+        }
+        return results.sorted {
+            if ($0.locationType == "country") != ($1.locationType == "country") {
+                return $0.locationType == "country"
+            }
+            return $0.providerCount > $1.providerCount
+        }
+    }
+
+    public func createAutoAccount() async throws -> AccountProfile {
+        let chars = Array("abcdefghijklmnopqrstuvwxyz0123456789")
+        let suffix = String((0..<8).compactMap { _ in chars.randomElement() })
+        let name = "urhp\(suffix)"
+        let dict = try await requestJSON(
+            method: "POST",
+            path: "/auth/network-create",
+            token: nil,
+            body: ["terms": true, "network_name": name, "user_name": name, "product_updates": false]
+        )
+        guard let net = dict["network"] as? [String: Any],
+              let jwt = net["by_jwt"] as? String, !jwt.isEmpty else {
+            throw URNetworkError.api("自动注册免费账号失败（可能触发频率限制）")
+        }
+        let seed = dict["seedphrase"] as? String
+        let netName = (net["network_name"] as? String) ?? name
+        let finalToken = (try? await createApiKey(jwt: jwt, name: "URHomeProxy-iOS-Pool")) ?? jwt
+        let bal = await fetchBalance(token: finalToken)
+        return AccountProfile(
+            name: netName,
+            authMode: "auto",
+            token: finalToken,
+            seedPhrase: seed,
+            planPro: false,
+            balanceAvailableBytes: bal?.availableBytes,
+            balanceTotalBytes: bal?.totalBytes
+        )
+    }
+
+    public func fetchBalance(token: String) async -> AccountBalance? {
+        guard let dict = try? await requestJSON(method: "GET", path: "/subscription/balance", token: token, body: nil) else {
+            return nil
+        }
+        func asInt64(_ v: Any?) -> Int64 {
+            if let i = v as? Int64 { return i }
+            if let i = v as? Int { return Int64(i) }
+            if let d = v as? Double { return Int64(d) }
+            return 0
+        }
+        let total = asInt64(dict["start_balance_byte_count"])
+        let left = asInt64(dict["balance_byte_count"])
+        let open = asInt64(dict["open_transfer_byte_count"])
+        let planLabel = (dict["plan_label"] as? String) ?? ((dict["price_tier"] as? [String: Any])?["name"] as? String)
+        return AccountBalance(
+            availableBytes: max(0, left - open),
+            totalBytes: total,
+            openTransferBytes: open,
+            planLabel: planLabel
+        )
     }
 
     public func redeemAuthCode(_ code: String) async throws -> String {
@@ -156,7 +252,8 @@ public final class URNetworkClient: Sendable {
         token: String,
         locationId: String?,
         providerClientId: String?,
-        description: String
+        description: String,
+        proNativeResidentialLock: Bool = false
     ) async throws -> ProxyEndpoint {
         let connectTarget: [String: Any]
         if let pid = providerClientId, !pid.isEmpty {
@@ -167,23 +264,31 @@ public final class URNetworkClient: Sendable {
             throw URNetworkError.api("必须指定国家或提供商节点")
         }
 
-        let payload: [String: Any] = [
-            "description": description,
-            "device_spec": "resident proxy ios",
-            "proxy_config": [
-                "enable_wg": false,
-                "initial_device_state": [
-                    "location": ["connect_location_id": connectTarget],
-                    "performance_profile": [
-                        "window_type": "quality",
-                        "window_size": [
-                            "window_size_min": 1,
-                            "window_size_max": 1,
-                            "window_size_hard_max": 1
-                        ]
+        var proxyConfig: [String: Any] = [
+            "enable_wg": false,
+            "initial_device_state": [
+                "location": ["connect_location_id": connectTarget],
+                "performance_profile": [
+                    "window_type": "quality",
+                    "window_size": [
+                        "window_size_min": 1,
+                        "window_size_max": 1,
+                        "window_size_hard_max": 1
                     ]
                 ]
             ]
+        ]
+        // Upstream strictly forbids unique_exit=true when naming a single provider client_id
+        if proNativeResidentialLock && (providerClientId == nil || providerClientId?.isEmpty == true) {
+            proxyConfig["unique_exit"] = true
+            proxyConfig["unique_exit_replace"] = "strict"
+            proxyConfig["exit_class"] = "residential"
+        }
+
+        let payload: [String: Any] = [
+            "description": description,
+            "device_spec": "resident proxy ios",
+            "proxy_config": proxyConfig
         ]
 
         let dict = try await requestJSON(method: "POST", path: "/network/auth-client", token: token, body: payload)
@@ -283,6 +388,11 @@ public final class URNetworkClient: Sendable {
     private func extractErrorMessage(_ dict: [String: Any]) -> String {
         if let err = dict["error"] as? String { return err }
         if let err = dict["error"] as? [String: Any] {
+            if (err["upgrade_required"] as? Bool) == true {
+                return "upgrade_required: \((err["message"] as? String) ?? "UR Pro feature")"
+            }
+            if (err["no_unique_supply"] as? Bool) == true { return "no_unique_supply" }
+            if (err["no_residential_supply"] as? Bool) == true { return "no_residential_supply" }
             if let m = err["message"] as? String, !m.isEmpty { return m }
             if let c = err["code"] as? String, !c.isEmpty { return c }
         }
@@ -291,6 +401,12 @@ public final class URNetworkClient: Sendable {
 
     private func classifyError(_ msg: String, status: Int) -> URNetworkError {
         let lower = msg.lowercased()
+        if lower.contains("upgrade_required") || lower.contains("ur pro feature") {
+            return .upgradeRequired(msg)
+        }
+        if lower.contains("no_unique_supply") || lower.contains("no_residential_supply") {
+            return .noProSupply(msg)
+        }
         if lower.contains("active proxy is reached") || lower.contains("limit of 1 active proxy") {
             return .slotFull(msg)
         }

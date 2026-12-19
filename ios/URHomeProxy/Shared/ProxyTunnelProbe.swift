@@ -259,6 +259,25 @@ public enum ProxyTunnelProbe {
         return ProxyProbeResult(statusCode: status, body: body, elapsedMs: elapsed)
     }
 
+    public static func httpsDownloadBenchmark(
+        via session: URLSession,
+        targetHost: String = "speed.cloudflare.com",
+        path: String = "/__down?bytes=524288"
+    ) async -> Double? {
+        guard let url = URL(string: "https://\(targetHost)\(path)") else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 12
+        let start = CFAbsoluteTimeGetCurrent()
+        guard let (data, resp) = try? await session.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              data.count >= 16384 else {
+            return nil
+        }
+        let secs = max(0.05, CFAbsoluteTimeGetCurrent() - start)
+        return (Double(data.count) / 1024.0) / secs
+    }
+
     public static func httpsGetViaProxy(
         proxy: ProxyEndpoint,
         targetHost: String,

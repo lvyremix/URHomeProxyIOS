@@ -366,16 +366,186 @@ await RunTest("DpapiSecretStore round-trip encrypts and decrypts credentials", (
         var rawBytes = File.ReadAllBytes(tmpPath);
         Assert(!Encoding.UTF8.GetString(rawBytes).Contains("super-secret-api-key"), "Credential must not be plaintext on disk");
 
-        var loaded = store.Load();
-        Assert(loaded is not null && loaded.Token == "super-secret-api-key", "Decrypted credential mismatch");
-        store.Clear();
-        Assert(!File.Exists(tmpPath), "Clear should remove file");
+    var loaded = store.Load();
+    Assert(loaded is not null && loaded.Token == "super-secret-api-key", "Decrypted credential mismatch");
+    store.Clear();
+    Assert(!File.Exists(tmpPath), "Clear should remove file");
     }
     finally
     {
         try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
     }
     return Task.CompletedTask;
+});
+
+// 10. v1.1.0: ProviderCache keeps qualified nodes first and deprioritizes DC hotspot cities
+await RunTest("ProviderCache preserves qualified residential nodes first and deprioritizes DC hotspot cities", () =>
+{
+    var cache = new ProviderCache();
+    cache.Record("qual-01", "US", "qualified", "purity 95");
+    cache.Record("dc-bad1", "US", "datacenter", "aws");
+    var providers = new List<ProviderCandidate>
+    {
+        new("dc-bad1", 1, 9999, [], "California", "San Jose", "US"),
+        new("hot-01", 1, 9999, [], "California", "Fremont", "US"),
+        new("norm-01", 1, 5000, [], "Texas", "Austin", "US"),
+        new("qual-01", 2, 3000, [], "Oregon", "Portland", "US"),
+    };
+    var filtered = cache.FilterAndSort(providers, "US", null, null, skipCached: true);
+    Assert(filtered.Count == 3, $"Should skip dc-bad1 only and keep qual-01, got {filtered.Count}");
+    Assert(filtered[0].ClientId == "qual-01", $"Qualified node should sort first, got {filtered[0].ClientId}");
+    Assert(filtered[1].ClientId == "norm-01", $"Normal city should precede DC hotspot Fremont, got {filtered[1].ClientId}");
+    Assert(filtered[2].ClientId == "hot-01", $"Fremont should sort last, got {filtered[2].ClientId}");
+    return Task.CompletedTask;
+});
+
+// 11. v1.1.0: ResidentialAnalyzer rejects when ALL residential detectors fail, and falls back to ipwho.is when ip-api fails
+await RunTest("ResidentialAnalyzer blocks when all detectors fail and uses ipwho.is fallback", async () =>
+{
+    var fakeProxy = new ProxyEndpoint("c3", "proxy.ur.test", 7001, null, "tok", null, null);
+    var okProbe = new FakeProxyProbe(_ => new ProxyProbeResponse(200, "73.162.10.55\n", 120));
+    var allFailHttp = new HttpClient(new FakeHttpHandler(_ => (HttpStatusCode.InternalServerError, "")));
+    var allFailAnalyzer = new ResidentialAnalyzer(okProbe, allFailHttp);
+    var resFail = await allFailAnalyzer.AnalyzeAsync(fakeProxy, new HuntRequest { CountryCode = "US", RequireResidential = true });
+    Assert(!resFail.Passed && resFail.Verdict == "detector_failed", $"Expected detector_failed when all detectors fail, got {resFail.Verdict}");
+
+    var fallbackProbe = new FakeProxyProbe(host =>
+    {
+        if (host == "my.ippure.com")
+            return new ProxyProbeResponse(200, """{"ip":"73.162.10.55","isResidential":true,"isBroadcast":false,"fraudScore":5,"countryCode":"US"}""", 150);
+        return new ProxyProbeResponse(200, "73.162.10.55\n", 100);
+    });
+    var fallbackHttp = new HttpClient(new FakeHttpHandler(url =>
+    {
+        if (url.Contains("ip-api.com")) return (HttpStatusCode.TooManyRequests, "");
+        if (url.Contains("ipwho.is"))
+            return (HttpStatusCode.OK, """{"success":true,"country_code":"US","region":"California","city":"Los Angeles","connection":{"isp":"AT&T Internet","org":"AT&T","asn":7018}}""");
+        return (HttpStatusCode.NotFound, "");
+    }));
+    var fbAnalyzer = new ResidentialAnalyzer(fallbackProbe, fallbackHttp);
+    var resFb = await fbAnalyzer.AnalyzeAsync(fakeProxy, new HuntRequest { CountryCode = "US", RequireResidential = true, FraudMax = 25 });
+    Assert(resFb.Passed && resFb.Isp == "AT&T Internet", $"ipwho.is fallback should pass with AT&T Internet, got {resFb.Reason}");
+});
+
+// 12. v1.1.0: HuntEngine streaming pagination beyond 5 pages
+await RunTest("HuntEngine streams additional provider pages when initial pages fail", async () =>
+{
+    var pagingClient = new PagingURClient();
+    var analyzer = new FakeAnalyzer();
+    var cache = new ProviderCache();
+    var engine = new HuntEngine(pagingClient, analyzer, cache);
+
+    await engine.StartHuntAsync("tok", false, new HuntRequest
+    {
+        CountryLocationId = "loc-us",
+        CountryCode = "US",
+        CountryName = "美国",
+        Mode = "fixed",
+        MaxAttempts = 12,
+        WarmupSeconds = 0,
+        ConfirmWaitSec = 0,
+        AutoConnectProxy = false
+    });
+    var deadline = DateTimeOffset.UtcNow.AddSeconds(15);
+    while (engine.IsRunning && DateTimeOffset.UtcNow < deadline) await Task.Delay(50);
+
+    Assert(pagingClient.PagesRequested >= 2, $"Expected multiple streaming pages fetched, got {pagingClient.PagesRequested}");
+    Assert(engine.LockedResult is not null, "Should lock residential IP after streaming pagination");
+});
+
+// 13. v1.1.0: LocalProxyServer Fail-Closed Kill Switch blocks both CONNECT and plain HTTP
+await RunTest("LocalProxyServer Kill Switch blocks CONNECT and plain HTTP without leaking direct", async () =>
+{
+    var router = new SplitRouter();
+    router.Configure("global");
+    await using var localProxy = new LocalProxyServer(router);
+    localProxy.SetKillSwitchEnabled(true);
+    localProxy.SetUpstream(new ProxyEndpoint("c-ks", "127.0.0.1", 65001, null, "tok", null, null), "73.1.2.3", "美国");
+    localProxy.TripKillSwitch("exit drifted");
+    var port = GetFreeTcpPort();
+    await localProxy.StartAsync(port, lanShare: false);
+
+    using (var cli = new TcpClient())
+    {
+        await cli.ConnectAsync(IPAddress.Loopback, port);
+        var s = cli.GetStream();
+        await s.WriteAsync(Encoding.ASCII.GetBytes("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n"));
+        var buf = new byte[256];
+        var n = await s.ReadAsync(buf);
+        var resp = Encoding.ASCII.GetString(buf, 0, n);
+        Assert(resp.StartsWith("HTTP/1.1 503 "), $"Expected 503 on CONNECT during Kill Switch, got: {resp}");
+    }
+
+    using (var cli = new TcpClient())
+    {
+        await cli.ConnectAsync(IPAddress.Loopback, port);
+        var s = cli.GetStream();
+        await s.WriteAsync(Encoding.ASCII.GetBytes("GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n"));
+        var buf = new byte[256];
+        var n = await s.ReadAsync(buf);
+        var resp = Encoding.ASCII.GetString(buf, 0, n);
+        Assert(resp.StartsWith("HTTP/1.1 503 "), $"Expected 503 on plain HTTP during Kill Switch, got: {resp}");
+    }
+});
+
+// 14. v1.1.0: FavoriteStore & Multi-Node Aggregate Clash/Base64 Exports
+await RunTest("FavoriteStore deduplicates and ProxyExporters builds multi-node aggregate subscriptions", () =>
+{
+    var tmpFav = Path.Combine(Path.GetTempPath(), $"ur-fav-{Guid.NewGuid():N}.json");
+    try
+    {
+        var store = new FavoriteStore(tmpFav);
+        store.Upsert(new FavoriteNode("p1", "loc-us", "US", "美国", "CA", "LA", "AT&T", "AS7018", "12.1.1.1", 90, "💎 珍藏级家宽", true, 120, 850, DateTimeOffset.UtcNow));
+        store.Upsert(new FavoriteNode("p1", "loc-us", "US", "美国", "CA", "LA", "AT&T", "AS7018", "12.1.1.2", 95, "💎 珍藏级家宽", true, 110, 920, DateTimeOffset.UtcNow));
+        Assert(store.List().Count == 1 && store.List()[0].LastIp == "12.1.1.2", "FavoriteStore should deduplicate and keep latest");
+
+        var n1 = new LockedResidentialResult("id1", DateTimeOffset.UtcNow, "12.1.1.2", "US", "美国", "CA", "LA", "AT&T", "AT&T", "AS7018", 120, 95, true, true, "5/5",
+            new ExitDiagnostics(false, false, false, true, false, 5, "Residential", "no", 5, 5, [], false, "whois.arin.net", "ATT"), new(),
+            new ProxyEndpoint("c1", "p1.ur.test", 7001, null, "tok1", null, null));
+        var n2 = n1 with { Id = "id2", Ip = "133.1.2.3", CountryCode = "JP", CountryName = "日本", Isp = "NTT", Proxy = new ProxyEndpoint("c2", "p2.ur.test", 7002, null, "tok2", null, null) };
+
+        var clashPool = ProxyExporters.BuildClashYaml([n1, n2]);
+        Assert(clashPool.Contains("UR-家宽自动优选") && clashPool.Contains("p1.ur.test") && clashPool.Contains("p2.ur.test"), "Aggregate Clash YAML missing nodes or url-test group");
+        var b64Pool = Encoding.UTF8.GetString(Convert.FromBase64String(ProxyExporters.BuildBase64Subscription([n1, n2])));
+        Assert(b64Pool.Split('\n').Length == 2, "Aggregate Base64 subscription must contain 2 node lines");
+    }
+    finally
+    {
+        try { if (File.Exists(tmpFav)) File.Delete(tmpFav); } catch { }
+    }
+    return Task.CompletedTask;
+});
+
+// 15. v1.1.0: HuntEngine multi-account parallel hunting
+await RunTest("HuntEngine hunts concurrently across multiple accounts and locks first residential winner", async () =>
+{
+    var fakeUr = new FakeURClient();
+    var fakeAnalyzer = new FakeAnalyzer();
+    var cache = new ProviderCache();
+    var engine = new HuntEngine(fakeUr, fakeAnalyzer, cache);
+    var accounts = new List<AccountPoolItem>
+    {
+        new() { Id = "acc-1", Name = "A1", Token = "tok-1", PlanPro = true },
+        new() { Id = "acc-2", Name = "A2", Token = "tok-2", PlanPro = true }
+    };
+
+    await engine.StartHuntWithAccountsAsync(accounts, new HuntRequest
+    {
+        CountryLocationId = "loc-us",
+        CountryCode = "US",
+        CountryName = "美国",
+        Mode = "fixed",
+        MaxAttempts = 6,
+        WarmupSeconds = 0,
+        ConfirmWaitSec = 0,
+        ParallelMultiAccount = true,
+        AutoConnectProxy = false
+    });
+    var deadline = DateTimeOffset.UtcNow.AddSeconds(15);
+    while (engine.IsRunning && DateTimeOffset.UtcNow < deadline) await Task.Delay(50);
+
+    Assert(engine.LockedResult is not null && engine.LockedResult.Ip == "73.162.10.55",
+        $"Multi-account hunt should lock residential winner (locked={engine.LockedResult?.Ip ?? "null"}, attempts={engine.Stats.Attempts}, logs={string.Join(" | ", engine.GetRecentEvents().Select(e => e.Message))})");
 });
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
@@ -407,21 +577,30 @@ sealed class FakeHttpHandler(Func<string, (HttpStatusCode Code, string Body)> re
 
 sealed class FakeURClient : IURNetworkClient
 {
+    private readonly object _lk = new();
     public List<string> RemovedClientIds { get; } = [];
     private int _createCount;
     private readonly List<ProxyEndpoint> _active = [new("old-slot-1", "old.proxy", 7000, null, "oldtok", null, null)];
 
     public Task<List<CountryOption>> GetLocationsAsync(CancellationToken ct = default) =>
         Task.FromResult(new List<CountryOption> { new("loc-us", "US", "United States", "美国", 100, true) });
+    public Task<List<CountryOption>> SearchLocationsAsync(string query, string rankMode = "speed", CancellationToken ct = default) =>
+        Task.FromResult(new List<CountryOption> { new("loc-la", "US", "Los Angeles", "美国 · Los Angeles", 38, false, "city", "California", "Los Angeles") });
     public Task<(string ByJwt, string? SessionId)> RedeemAuthCodeAsync(string authCode, CancellationToken ct = default) =>
         Task.FromResult<(string, string?)>(("jwt", "sid"));
     public Task<string> CreateApiKeyAsync(string byJwt, string name = "URHomeProxy", CancellationToken ct = default) =>
         Task.FromResult("apikey");
     public Task<string> CreateGuestJwtAsync(CancellationToken ct = default) => Task.FromResult("guest-jwt");
+    public Task<(string Token, string AuthMode, string NetworkName, string? SeedPhrase)> CreateAutoAccountAsync(CancellationToken ct = default) =>
+        Task.FromResult<(string, string, string, string?)>(("urn_auto_key", "auto", "urhp-test", "word1 word2"));
+    public Task<AccountBalance?> GetBalanceAsync(string token, CancellationToken ct = default) =>
+        Task.FromResult<AccountBalance?>(new AccountBalance(1024 * 1024 * 500, 1024 * 1024 * 1024, 0, "Free"));
     public Task<bool> RevokeSessionAsync(string token, string? sessionId = null, CancellationToken ct = default) => Task.FromResult(true);
     public Task<(string? Email, string? NetworkName)> GetUserAsync(string token, CancellationToken ct = default) => Task.FromResult<(string?, string?)>(("u@t.com", "net"));
-    public Task<(List<ProxyEndpoint> Proxies, bool PlanPro)> ListProxiesAsync(string token, CancellationToken ct = default) =>
-        Task.FromResult((_active.ToList(), false));
+    public Task<(List<ProxyEndpoint> Proxies, bool PlanPro)> ListProxiesAsync(string token, CancellationToken ct = default)
+    {
+        lock (_lk) return Task.FromResult((_active.ToList(), false));
+    }
     public Task<List<ProviderCandidate>> FindProvidersAsync(string token, string locationId, IReadOnlyCollection<string>? excludeClientIds = null, int count = 200, CancellationToken ct = default)
     {
         if (excludeClientIds is { Count: > 0 }) return Task.FromResult(new List<ProviderCandidate>());
@@ -431,19 +610,59 @@ sealed class FakeURClient : IURNetworkClient
             new("prov-home-2", 1, 5000, [], "California", "SJ", "US"),
         });
     }
-    public Task<ProxyEndpoint> CreateProxyAsync(string token, string? locationId, string? providerClientId, string description, CancellationToken ct = default)
+    public Task<ProxyEndpoint> CreateProxyAsync(string token, string? locationId, string? providerClientId, string description, bool proNativeResidentialLock = false, CancellationToken ct = default)
     {
         var n = Interlocked.Increment(ref _createCount);
         var ep = new ProxyEndpoint($"created-{n}", "proxy.test", 7000 + n, 7443, $"tok-{n}", $"https://tok-{n}.proxy.test:443", null, description, providerClientId);
-        _active.Add(ep);
+        lock (_lk) _active.Add(ep);
         return Task.FromResult(ep);
     }
     public Task RemoveClientAsync(string token, string clientId, CancellationToken ct = default)
     {
-        RemovedClientIds.Add(clientId);
-        _active.RemoveAll(p => p.ClientId == clientId);
+        lock (_lk)
+        {
+            RemovedClientIds.Add(clientId);
+            _active.RemoveAll(p => p.ClientId == clientId);
+        }
         return Task.CompletedTask;
     }
+}
+
+sealed class PagingURClient : IURNetworkClient
+{
+    public int PagesRequested { get; private set; }
+    private int _seq;
+    public Task<List<CountryOption>> GetLocationsAsync(CancellationToken ct = default) => Task.FromResult(new List<CountryOption>());
+    public Task<List<CountryOption>> SearchLocationsAsync(string query, string rankMode = "speed", CancellationToken ct = default) => Task.FromResult(new List<CountryOption>());
+    public Task<(string ByJwt, string? SessionId)> RedeemAuthCodeAsync(string authCode, CancellationToken ct = default) => Task.FromResult<(string, string?)>(("jwt", "sid"));
+    public Task<string> CreateApiKeyAsync(string byJwt, string name = "URHomeProxy", CancellationToken ct = default) => Task.FromResult("key");
+    public Task<string> CreateGuestJwtAsync(CancellationToken ct = default) => Task.FromResult("g");
+    public Task<(string Token, string AuthMode, string NetworkName, string? SeedPhrase)> CreateAutoAccountAsync(CancellationToken ct = default) => Task.FromResult<(string, string, string, string?)>(("k", "auto", "n", "s"));
+    public Task<AccountBalance?> GetBalanceAsync(string token, CancellationToken ct = default) => Task.FromResult<AccountBalance?>(null);
+    public Task<bool> RevokeSessionAsync(string token, string? sessionId = null, CancellationToken ct = default) => Task.FromResult(true);
+    public Task<(string? Email, string? NetworkName)> GetUserAsync(string token, CancellationToken ct = default) => Task.FromResult<(string?, string?)>((null, null));
+    public Task<(List<ProxyEndpoint> Proxies, bool PlanPro)> ListProxiesAsync(string token, CancellationToken ct = default) =>
+        Task.FromResult((new List<ProxyEndpoint>(), true));
+    public Task<List<ProviderCandidate>> FindProvidersAsync(string token, string locationId, IReadOnlyCollection<string>? excludeClientIds = null, int count = 200, CancellationToken ct = default)
+    {
+        PagesRequested++;
+        if (PagesRequested == 1)
+        {
+            var page1 = new List<ProviderCandidate>();
+            for (var i = 1; i <= 200; i++)
+                page1.Add(new($"prov-dc-{i}", 1, 9000 - i, [], "California", "LA", "US"));
+            return Task.FromResult(page1);
+        }
+        if (PagesRequested == 2)
+            return Task.FromResult(new List<ProviderCandidate> { new("prov-home-2", 1, 5000, [], "Texas", "Austin", "US") });
+        return Task.FromResult(new List<ProviderCandidate>());
+    }
+    public Task<ProxyEndpoint> CreateProxyAsync(string token, string? locationId, string? providerClientId, string description, bool proNativeResidentialLock = false, CancellationToken ct = default)
+    {
+        var n = Interlocked.Increment(ref _seq);
+        return Task.FromResult(new ProxyEndpoint($"pc-{n}", "p.test", 7000 + n, null, $"t-{n}", null, null, description, providerClientId));
+    }
+    public Task RemoveClientAsync(string token, string clientId, CancellationToken ct = default) => Task.CompletedTask;
 }
 
 sealed class FakeAnalyzer : IResidentialAnalyzer
