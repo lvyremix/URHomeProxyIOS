@@ -4,6 +4,12 @@ windows/**/obj/
 *.user
 *.suo
 
+# Self-contained Windows single-file release EXE (uploaded to GitHub Releases)
+dist/windows/*.exe
+dist/windows/*.dll
+dist/windows/*.json
+dist/windows/web.config
+
 # Xcode / iOS build intermediates
 ios/**/build/
 ios/**/DerivedData/

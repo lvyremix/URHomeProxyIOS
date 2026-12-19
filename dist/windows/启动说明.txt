@@ -1,9 +1,9 @@
-URHomeProxy Windows 端使用说明
-==============================
+URHomeProxy Windows 端使用说明（全独立单文件版）
+================================================
 
 1. 运行要求：
    - Windows 10 / 11 x64
-   - 需已安装 .NET 10 Desktop Runtime（如本机尚未安装，运行程序时 Windows 会自动引导下载官方运行时）
+   - 零依赖：已内置 .NET 10 运行时，无需安装任何运行库，拷贝到任意 Win10/11 电脑双击 URHomeProxy.exe 即可直接运行！
 
 2. 快速使用：
    - 双击 URHomeProxy.exe，系统托盘会出现图标并自动打开本地控制台网页。
@@ -14,8 +14,8 @@ URHomeProxy Windows 端使用说明
    - 右键系统托盘图标点击「退出（自动恢复系统代理）」即可安全退出并还原系统网络设置。
 
 3. 配合 iPhone 使用：
-   - 锁定家宽后，点击页面上的「小火箭扫码导入」，打开 iPhone 小火箭（Shadowrocket）扫一扫即可立即连接同一条已锁定的真家宽。
-   - 或在代理设置中勾选「允许局域网设备（iPhone）直连」，点击顶部「iPhone 手机端扫码」即可在手机 Safari 直接操作选国家优选。
+   - iPhone 可直接安装 dist/ios/URHomeProxy-iOS-unsigned.ipa（原生 SwiftUI + 系统 VPN 独立版）；
+   - 也可在电脑锁定家宽后点击页面「小火箭扫码导入」，打开 iPhone 小火箭扫一扫立即直连同一条锁定家宽。
 
 4. 命令行参数（可选）：
    - URHomeProxy.exe --headless --port 18789 --lan   （无托盘服务器/局域网模式）
