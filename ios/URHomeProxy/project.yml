@@ -16,11 +16,10 @@ targets:
     platform: iOS
     sources:
       - path: URHomeProxy
+        excludes:
+          - Info.plist
+          - "*.entitlements"
       - path: Shared
-    info:
-      path: URHomeProxy/Info.plist
-    entitlements:
-      path: URHomeProxy/URHomeProxy.entitlements
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.urhomeproxy.app
@@ -36,10 +35,9 @@ targets:
     platform: iOS
     sources:
       - path: URHomeProxyTunnel
-    info:
-      path: URHomeProxyTunnel/Info.plist
-    entitlements:
-      path: URHomeProxyTunnel/URHomeProxyTunnel.entitlements
+        excludes:
+          - Info.plist
+          - "*.entitlements"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.urhomeproxy.app.tunnel
