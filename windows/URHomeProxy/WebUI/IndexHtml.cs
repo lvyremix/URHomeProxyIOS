@@ -1,0 +1,1053 @@
+namespace URHomeProxy.WebUI;
+
+public static class IndexHtml
+{
+    public static string Render(string apiToken, int webPort, int proxyPort)
+    {
+        return Template
+            .Replace("__API_TOKEN__", apiToken)
+            .Replace("__WEB_PORT__", webPort.ToString())
+            .Replace("__PROXY_PORT__", proxyPort.ToString());
+    }
+
+    private const string Template = """
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="UR家宽优选" />
+<link rel="manifest" href="/manifest.webmanifest" />
+<title>URHomeProxy · 自动家宽优选与锁定代理</title>
+<style>
+:root {
+  --bg: #f1f5f9;
+  --surface: #ffffff;
+  --surface2: #f8fafc;
+  --border: #e2e8f0;
+  --tx: #0f172a;
+  --tx2: #475569;
+  --tx3: #64748b;
+  --ac: #4f46e5;
+  --ac-h: #4338ca;
+  --ac-soft: rgba(79,70,229,0.10);
+  --ok: #059669;
+  --ok-bg: #ecfdf5;
+  --ok-bd: #a7f3d0;
+  --warn: #d97706;
+  --warn-bg: #fffbeb;
+  --warn-bd: #fde68a;
+  --err: #dc2626;
+  --err-bg: #fef2f2;
+  --err-bd: #fecaca;
+  --log-bg: #0f172a;
+  --log-tx: #e2e8f0;
+  --r: 14px;
+  --mono: "Cascadia Code","JetBrains Mono",Consolas,ui-monospace,monospace;
+}
+[data-theme="dark"] {
+  --bg: #0b0f19;
+  --surface: #131927;
+  --surface2: #1a2235;
+  --border: #263147;
+  --tx: #f1f5f9;
+  --tx2: #94a3b8;
+  --tx3: #64748b;
+  --ac: #6366f1;
+  --ac-h: #818cf8;
+  --ac-soft: rgba(99,102,241,0.16);
+  --ok: #34d399;
+  --ok-bg: rgba(16,185,129,0.14);
+  --ok-bd: rgba(52,211,153,0.3);
+  --warn: #fbbf24;
+  --warn-bg: rgba(245,158,11,0.14);
+  --warn-bd: rgba(251,191,36,0.3);
+  --err: #fb7185;
+  --err-bg: rgba(244,63,94,0.15);
+  --err-bd: rgba(251,113,133,0.32);
+  --log-bg: #070a12;
+  --log-tx: #cbd5e1;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;padding-bottom:40px}
+.wrap{max-width:1120px;margin:0 auto;padding:16px}
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+.brand{display:flex;align-items:center;gap:10px}
+.logo{width:38px;height:38px;border-radius:11px;background:linear-gradient(135deg,#4f46e5,#06b6d4);display:grid;place-items:center;color:#fff;font-weight:800;font-size:17px;box-shadow:0 6px 18px rgba(79,70,229,0.28)}
+.brand h1{margin:0;font-size:18px;letter-spacing:-0.01em}
+.brand small{display:block;color:var(--tx3);font-size:12px}
+.top-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:999px;font-size:12.5px;font-weight:600;border:1px solid var(--border);background:var(--surface)}
+.pill.ok{background:var(--ok-bg);color:var(--ok);border-color:var(--ok-bd)}
+.pill.warn{background:var(--warn-bg);color:var(--warn);border-color:var(--warn-bd)}
+.pill.err{background:var(--err-bg);color:var(--err);border-color:var(--err-bd)}
+.dot{width:8px;height:8px;border-radius:50%;background:currentColor}
+.grid{display:grid;grid-template-columns:1.05fr 0.95fr;gap:16px}
+@media(max-width:900px){.grid{grid-template-columns:1fr}}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r);padding:16px 18px;box-shadow:0 2px 10px rgba(15,23,42,0.04);margin-bottom:16px}
+.card-h{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}
+.card-h h2{margin:0;font-size:15.5px;display:flex;align-items:center;gap:8px}
+.sub{color:var(--tx3);font-size:12px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.row.stretch > *{flex:1;min-width:140px}
+input,select,textarea{width:100%;padding:9px 11px;border:1px solid var(--border);border-radius:10px;background:var(--surface2);color:var(--tx);font:inherit;outline:none;transition:.15s border-color}
+input:focus,select:focus{border-color:var(--ac)}
+label.field{display:block;margin-bottom:10px}
+label.field > span{display:block;font-size:12px;color:var(--tx2);margin-bottom:4px;font-weight:500}
+button{border:1px solid var(--border);background:var(--surface2);color:var(--tx);padding:8px 13px;border-radius:10px;cursor:pointer;font:inherit;font-weight:600;display:inline-flex;align-items:center;justify-content:center;gap:6px;transition:.15s}
+button:hover{border-color:var(--ac)}
+button:disabled{opacity:.5;cursor:not-allowed}
+button.primary{background:linear-gradient(135deg,#4f46e5,#2563eb);color:#fff;border:none;box-shadow:0 4px 14px rgba(79,70,229,0.28)}
+button.primary:hover{filter:brightness(1.06)}
+button.danger{background:var(--err);color:#fff;border:none}
+button.ok{background:var(--ok);color:#fff;border:none}
+button.sm{padding:5px 10px;font-size:12px;border-radius:8px}
+button.big{width:100%;padding:13px 16px;font-size:15px;border-radius:12px}
+.tabs{display:flex;gap:6px;margin-bottom:12px;background:var(--surface2);padding:4px;border-radius:10px;border:1px solid var(--border)}
+.tab{flex:1;text-align:center;padding:6px 8px;border-radius:8px;cursor:pointer;font-size:12.5px;font-weight:600;color:var(--tx2);border:none;background:transparent}
+.tab.active{background:var(--surface);color:var(--ac);box-shadow:0 1px 4px rgba(0,0,0,0.08)}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0 12px}
+.chip{padding:5px 10px;border-radius:999px;font-size:12px;font-weight:600;border:1px solid var(--border);background:var(--surface2);cursor:pointer;user-select:none}
+.chip.active{background:var(--ac-soft);border-color:var(--ac);color:var(--ac)}
+.check{display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;user-select:none}
+.check input{width:auto;margin:0}
+.locked-hero{background:linear-gradient(135deg,rgba(16,185,129,0.12),rgba(79,70,229,0.09));border:1px solid var(--ok-bd);border-radius:12px;padding:14px;margin-bottom:12px}
+.ip-big{font-family:var(--mono);font-size:22px;font-weight:800;letter-spacing:-0.02em;margin:4px 0}
+.kv-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-top:10px}
+.kv{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:8px 10px}
+.kv small{display:block;color:var(--tx3);font-size:11px}
+.kv b{font-size:13px;word-break:break-all}
+.badges{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.badge{font-size:11.5px;padding:3px 8px;border-radius:6px;font-weight:600;background:var(--surface2);border:1px solid var(--border)}
+.badge.ok{background:var(--ok-bg);color:var(--ok);border-color:var(--ok-bd)}
+.badge.warn{background:var(--warn-bg);color:var(--warn);border-color:var(--warn-bd)}
+.badge.err{background:var(--err-bg);color:var(--err);border-color:var(--err-bd)}
+.logbox{background:var(--log-bg);color:var(--log-tx);font-family:var(--mono);font-size:12px;line-height:1.55;border-radius:12px;padding:12px;height:300px;overflow-y:auto}
+.log-line{margin-bottom:3px;word-break:break-word}
+.log-tm{color:#64748b;margin-right:6px}
+.log-ok{color:#34d399}
+.log-warn{color:#fbbf24}
+.log-error{color:#fb7185}
+.stats-bar{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:12px}
+.stat{background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:8px;text-align:center}
+.stat small{display:block;font-size:11px;color:var(--tx3)}
+.stat b{font-size:16px;font-family:var(--mono)}
+.export-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-top:10px}
+@media(max-width:520px){.export-grid,.kv-grid,.stats-bar{grid-template-columns:repeat(2,1fr)}}
+.modal-mask{position:fixed;inset:0;background:rgba(15,23,42,0.55);display:none;align-items:center;justify-content:center;z-index:50;padding:16px}
+.modal-mask.open{display:flex}
+.modal{background:var(--surface);border:1px solid var(--border);border-radius:16px;max-width:440px;width:100%;padding:20px;box-shadow:0 24px 60px rgba(0,0,0,0.35)}
+.qr-wrap{display:flex;justify-content:center;padding:14px;background:#fff;border-radius:12px;margin:12px 0}
+.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#0f172a;color:#fff;padding:10px 16px;border-radius:999px;font-size:13px;font-weight:600;z-index:60;display:none;box-shadow:0 10px 30px rgba(0,0,0,0.28)}
+details summary{cursor:pointer;font-weight:600;color:var(--tx2);font-size:13px;margin:8px 0}
+a{color:var(--ac);text-decoration:none}
+a:hover{text-decoration:underline}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="topbar">
+    <div class="brand">
+      <div class="logo">UR</div>
+      <div>
+        <h1>URHomeProxy 家宽优选代理</h1>
+        <small>自动筛选真家宽 · 单出口锁定防漂移 · Windows &amp; iOS 全平台直连</small>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span id="statusPill" class="pill"><span class="dot"></span><span>待机</span></span>
+      <button class="sm" onclick="openQrModal('mobile')">📱 iPhone 手机端扫码</button>
+      <button class="sm" onclick="toggleTheme()" id="themeBtn">🌗 主题</button>
+    </div>
+  </div>
+
+  <div class="grid">
+    <!-- Left Column: Account + Country + Hunt Controls -->
+    <div>
+      <!-- Account Card -->
+      <div class="card">
+        <div class="card-h">
+          <h2>1. URnetwork 账号</h2>
+          <span id="accBadge" class="badge">未连接</span>
+        </div>
+
+        <div id="accDisconnected">
+          <div class="tabs">
+            <button class="tab active" onclick="switchAuthTab('code', this)">授权码登录（推荐）</button>
+            <button class="tab" onclick="switchAuthTab('apikey', this)">API Key</button>
+            <button class="tab" onclick="switchAuthTab('guest', this)">访客试用</button>
+          </div>
+
+          <div id="authTab-code">
+            <p class="sub" style="margin-top:0">
+              前往 <a href="https://ur.io/app/account/settings" target="_blank">ur.io 账号设置页</a> 生成一次性授权码并粘贴（免费版即支持）：
+            </p>
+            <div class="row">
+              <input id="authCodeInput" placeholder="粘贴 URnetwork 授权码..." autocomplete="off" />
+              <button class="primary" onclick="loginWithCode()">连接账号</button>
+            </div>
+            <div style="margin-top:8px">
+              <label class="check">
+                <input type="checkbox" id="persistApiKey" checked />
+                <span>自动换取长期 API Key 并使用 Windows DPAPI 本地加密保存</span>
+              </label>
+            </div>
+          </div>
+
+          <div id="authTab-apikey" style="display:none">
+            <div class="row">
+              <input id="apiKeyInput" type="password" placeholder="粘贴 URnetwork API Key..." autocomplete="off" />
+              <button class="primary" onclick="loginWithApiKey()">连接</button>
+            </div>
+            <div style="margin-top:8px">
+              <label class="check">
+                <input type="checkbox" id="persistDirectKey" checked />
+                <span>本地加密记住此 API Key</span>
+              </label>
+            </div>
+          </div>
+
+          <div id="authTab-guest" style="display:none">
+            <p class="sub" style="margin-top:0">尝试一键申请 URnetwork 匿名访客身份（若官方对访客限制代理槽位，建议使用免费账号授权码登录）。</p>
+            <button class="primary" onclick="loginAsGuest()">一键开通访客身份</button>
+          </div>
+        </div>
+
+        <div id="accConnected" style="display:none">
+          <div class="row" style="justify-content:space-between">
+            <div>
+              <b id="accIdentity">-</b>
+              <div class="sub" id="accPlanText">-</div>
+            </div>
+            <div class="row">
+              <button class="sm" onclick="inspectCurrent()">🔍 检测当前代理</button>
+              <button class="sm" onclick="logoutAccount()">退出账号</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Country & Screening Card -->
+      <div class="card">
+        <div class="card-h">
+          <h2>2. 选择国家 &amp; 自动优选家宽</h2>
+          <button class="sm" onclick="loadLocations(true)">刷新国家列表</button>
+        </div>
+
+        <label class="field">
+          <span>快速选择热门国家</span>
+          <div class="chips" id="pinnedCountries"></div>
+        </label>
+
+        <div class="row stretch">
+          <label class="field">
+            <span>搜索 / 选择目标国家（含实时在线节点数）</span>
+            <input id="countrySearch" placeholder="输入中文或国家代码过滤，如 美国 / JP / SG..." oninput="renderCountrySelect()" style="margin-bottom:6px" />
+            <select id="countrySelect" onchange="onCountryChanged()"></select>
+          </label>
+        </div>
+
+        <label class="field">
+          <span>家宽筛选档位</span>
+          <div class="chips">
+            <span class="chip active" id="preset-std" onclick="applyPreset('standard')">🏠 标准家宽（推荐）</span>
+            <span class="chip" id="preset-strict" onclick="applyPreset('strict')">💎 严选原生纯净家宽</span>
+            <span class="chip" id="preset-fast" onclick="applyPreset('fast')">⚡ 极速低延迟家宽</span>
+          </div>
+        </label>
+
+        <details>
+          <summary>高级筛选与锁定参数（运营商 / 模式 / 风险分 / 延迟 / 防漂移复测）</summary>
+          <div class="row stretch" style="margin-top:8px">
+            <label class="field">
+              <span>锁定模式</span>
+              <select id="modeSelect">
+                <option value="fixed">固定住宅节点锁定（推荐 · 枚举优选）</option>
+                <option value="random">国家单出口抽卡（window_size=1）</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>指定家宽运营商（可选）</span>
+              <select id="ispSelect"><option value="">不限（所有家宽运营商）</option></select>
+            </label>
+          </div>
+          <div class="row stretch">
+            <label class="field">
+              <span>最高风险分 (0-100)</span>
+              <input id="fraudMax" type="number" min="0" max="100" value="30" />
+            </label>
+            <label class="field">
+              <span>延迟上限 (ms)</span>
+              <input id="latencyMax" type="number" min="300" max="15000" value="3500" />
+            </label>
+            <label class="field">
+              <span>最大尝试次数</span>
+              <input id="maxAttempts" type="number" min="1" max="200" value="25" />
+            </label>
+            <label class="field">
+              <span>防漂移复测等待 (秒)</span>
+              <input id="confirmWait" type="number" min="0" max="120" value="12" />
+            </label>
+          </div>
+          <div class="row" style="gap:14px;margin-top:4px">
+            <label class="check"><input type="checkbox" id="reqRes" checked /> <span>必须真家宽 (IPPure + ip-api + proxycheck)</span></label>
+            <label class="check"><input type="checkbox" id="reqNative" /> <span>必须原生 IP (非广播)</span></label>
+            <label class="check"><input type="checkbox" id="reqCleanBl" checked /> <span>黑名单干净</span></label>
+            <label class="check"><input type="checkbox" id="replaceOld" checked /> <span>自动替换旧槽位代理</span></label>
+            <label class="check"><input type="checkbox" id="autoConnect" checked /> <span>锁定后自动启动本地代理</span></label>
+            <label class="check"><input type="checkbox" id="autoSysProxy" checked /> <span>自动开启 Windows 系统代理</span></label>
+          </div>
+          <div class="row" style="margin-top:8px;justify-content:space-between">
+            <span class="sub">节点缓存：<b id="cacheCount">0</b> 条（自动跳过历史机房/死节点）</span>
+            <button class="sm" onclick="clearCache()">清空节点缓存</button>
+          </div>
+        </details>
+
+        <div style="margin-top:14px">
+          <button id="huntBtn" class="primary big" onclick="toggleHunt()">🚀 一键优选家宽并锁定代理</button>
+        </div>
+
+        <div class="stats-bar" style="margin-top:12px">
+          <div class="stat"><small>已尝试</small><b id="stAttempts">0</b></div>
+          <div class="stat"><small>已淘汰</small><b id="stRejected">0</b></div>
+          <div class="stat"><small>候选池</small><b id="stCandidates">-</b></div>
+          <div class="stat"><small>已锁定</small><b id="stQualified" style="color:var(--ok)">0</b></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right Column: Locked Residential Proxy + Local/System Proxy + iOS Export + Logs -->
+    <div>
+      <!-- Locked Node & Proxy Control -->
+      <div class="card">
+        <div class="card-h">
+          <h2>3. 已锁定家宽 &amp; 本地代理</h2>
+          <span id="driftBadge" class="badge">未连接</span>
+        </div>
+
+        <div id="noLockedBox" style="padding:18px 8px;text-align:center;color:var(--tx3)">
+          尚未锁定家宽节点。请在左侧连接账号、选择国家并点击「一键优选家宽并锁定代理」。
+        </div>
+
+        <div id="lockedBox" style="display:none">
+          <div class="locked-hero">
+            <div class="row" style="justify-content:space-between">
+              <span class="badge ok" id="lockedTypeTag">✅ 已锁定原生家宽</span>
+              <span class="sub" id="lockedMeta">单出口 5/5 · 延迟 -ms</span>
+            </div>
+            <div class="ip-big" id="lockedIp">-</div>
+            <div class="sub" id="lockedGeo">-</div>
+            <div class="badges" id="diagBadges"></div>
+          </div>
+
+          <div class="kv-grid">
+            <div class="kv"><small>本地代理地址 (HTTP + SOCKS5)</small><b id="localProxyAddr">-</b></div>
+            <div class="kv"><small>实时速率 / 活跃连接</small><b id="trafficStats">-</b></div>
+          </div>
+
+          <div class="row" style="margin-top:12px">
+            <button id="sysProxyBtn" class="ok" style="flex:1" onclick="toggleSystemProxy(false)">开启 Windows 系统代理</button>
+            <button class="sm" onclick="disconnectProxy()">断开本地代理</button>
+          </div>
+
+          <details style="margin-top:10px">
+            <summary>代理端口 / 分流规则 / iPhone 局域网共享设置</summary>
+            <div class="row stretch" style="margin-top:8px">
+              <label class="field">
+                <span>本地监听端口</span>
+                <input id="prefProxyPort" type="number" value="__PROXY_PORT__" />
+              </label>
+              <label class="field">
+                <span>分流模式</span>
+                <select id="prefRoutingMode">
+                  <option value="smart">智能分流（国内/局域网直连，海外走家宽）</option>
+                  <option value="global">全局家宽（所有非局域网流量走家宽）</option>
+                </select>
+              </label>
+            </div>
+            <label class="field">
+              <span>额外直连域名（逗号分隔，可选）</span>
+              <input id="prefBypassDomains" placeholder="example.com, internal.corp" />
+            </label>
+            <label class="field">
+              <span>proxycheck.io API Key（可选，不填每天免费约 100 次）</span>
+              <input id="prefPcKey" type="password" placeholder="可选填写以提升每日查询配额" />
+            </label>
+            <div class="row" style="justify-content:space-between;margin-top:6px">
+              <label class="check"><input type="checkbox" id="prefLanShare" /> <span>允许局域网设备（iPhone）直连此电脑代理</span></label>
+              <button class="sm primary" onclick="saveProxySettings()">保存设置</button>
+            </div>
+          </details>
+
+          <!-- iOS & Multi-client Export -->
+          <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border)">
+            <div class="card-h" style="margin-bottom:6px">
+              <h2 style="font-size:14px">📱 iOS / 多客户端一键导入</h2>
+              <button class="sm" onclick="openQrModal('shadowrocket')">小火箭扫码导入</button>
+            </div>
+            <div class="export-grid">
+              <button class="primary sm" onclick="openShadowrocket()">🚀 一键导入小火箭 (iOS)</button>
+              <button class="sm" onclick="copyExport('https_url')">📋 复制 HTTPS 代理</button>
+              <button class="sm" onclick="copyExport('clash_yaml')">📋 复制 Clash 配置</button>
+              <button class="sm" onclick="copyExport('surge_line')">📋 复制 Surge 节点</button>
+              <button class="sm" onclick="copyExport('loon_line')">📋 复制 Loon 节点</button>
+              <button class="sm" onclick="copyExport('qx_line')">📋 复制 Quantumult X</button>
+              <button class="sm" onclick="downloadSub('clash.yaml')">⬇ 下载 Clash YAML</button>
+              <button class="sm" onclick="downloadSub('profile.mobileconfig')">⬇ 下载 iOS 描述文件</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Live Logs Card -->
+      <div class="card">
+        <div class="card-h">
+          <h2>4. 实时检测与优选日志</h2>
+          <button class="sm" onclick="clearLogView()">清屏</button>
+        </div>
+        <div id="logBox" class="logbox"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- QR Code Modal -->
+<div id="qrModal" class="modal-mask" onclick="if(event.target===this)closeQrModal()">
+  <div class="modal">
+    <div class="card-h">
+      <h2 id="qrTitle">扫码连接</h2>
+      <button class="sm" onclick="closeQrModal()">关闭</button>
+    </div>
+    <p id="qrDesc" class="sub" style="margin:0"></p>
+    <div class="qr-wrap" id="qrCanvas"></div>
+    <input id="qrUrlText" readonly style="font-family:var(--mono);font-size:12px" />
+    <div class="row" style="margin-top:10px;justify-content:flex-end">
+      <button class="primary sm" onclick="copyText(document.getElementById('qrUrlText').value)">复制链接</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script>
+const API_TOKEN = "__API_TOKEN__";
+let appState = null;
+let countriesData = [];
+let ispMap = {};
+let exportsCache = null;
+
+// Theme
+(function initTheme(){
+  const saved = localStorage.getItem('ur_theme');
+  const dark = saved ? saved === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+  document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+})();
+function toggleTheme(){
+  const cur = document.documentElement.getAttribute('data-theme');
+  const next = cur === 'dark' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', next);
+  localStorage.setItem('ur_theme', next);
+}
+
+function toast(msg){
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.style.display = 'block';
+  clearTimeout(toast._t);
+  toast._t = setTimeout(()=>{ el.style.display = 'none'; }, 2800);
+}
+
+async function api(path, method='GET', body=null){
+  const opts = { method, headers: { 'X-UR-Token': API_TOKEN } };
+  if(body !== null){
+    opts.headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(body);
+  }
+  const resp = await fetch(path, opts);
+  const data = await resp.json().catch(()=>({}));
+  if(!resp.ok) throw new Error(data.error || ('HTTP ' + resp.status));
+  return data;
+}
+
+function flagEmoji(code){
+  if(!code || code.length !== 2) return '🌐';
+  return String.fromCodePoint(...[...code.toUpperCase()].map(c => 127397 + c.charCodeAt(0)));
+}
+
+function formatBytes(b){
+  if(!b) return '0 B';
+  const u = ['B','KB','MB','GB'];
+  let i=0, v=b;
+  while(v>=1024 && i<u.length-1){ v/=1024; i++; }
+  return v.toFixed(i?1:0) + ' ' + u[i];
+}
+
+function switchAuthTab(tab, btn){
+  ['code','apikey','guest'].forEach(t => document.getElementById('authTab-'+t).style.display = t===tab ? 'block' : 'none');
+  document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+}
+
+async function loginWithCode(){
+  const code = document.getElementById('authCodeInput').value.trim();
+  const persist = document.getElementById('persistApiKey').checked;
+  if(!code) return toast('请先粘贴授权码');
+  try{
+    await api('/api/auth/code-login','POST',{ auth_code: code, persist_as_api_key: persist });
+    document.getElementById('authCodeInput').value = '';
+    toast('URnetwork 账号已连接');
+    await refreshState();
+  }catch(e){ toast('登录失败：' + e.message); }
+}
+
+async function loginWithApiKey(){
+  const key = document.getElementById('apiKeyInput').value.trim();
+  const persist = document.getElementById('persistDirectKey').checked;
+  if(!key) return toast('请粘贴 API Key');
+  try{
+    await api('/api/auth/api-key','POST',{ api_key: key, persist });
+    document.getElementById('apiKeyInput').value = '';
+    toast('API Key 已连接');
+    await refreshState();
+  }catch(e){ toast('连接失败：' + e.message); }
+}
+
+async function loginAsGuest(){
+  try{
+    await api('/api/auth/guest','POST',{});
+    toast('访客身份已开通');
+    await refreshState();
+  }catch(e){ toast('访客开通失败：' + e.message); }
+}
+
+async function logoutAccount(){
+  if(!confirm('确认退出当前账号并关闭本地代理？')) return;
+  await api('/api/auth/logout','POST',{});
+  toast('已安全退出');
+  await refreshState();
+}
+
+async function inspectCurrent(){
+  toast('正在无损检测当前代理...');
+  try{
+    const res = await api('/api/inspect','POST',{});
+    if(!res.found) return toast(res.message || '当前没有活跃代理');
+    toast(res.passed ? '当前代理已通过家宽检测并锁定！' : '当前代理未达家宽标准：' + (res.eval?.reason || ''));
+    await refreshState();
+  }catch(e){ toast('检测失败：' + e.message); }
+}
+
+async function loadLocations(force=false){
+  try{
+    const data = await api('/api/locations');
+    countriesData = data.countries || [];
+    ispMap = data.isps || {};
+    renderPinnedCountries();
+    renderCountrySelect();
+    onCountryChanged();
+    if(force) toast(`已刷新 ${countriesData.length} 个国家`);
+  }catch(e){
+    toast('加载国家列表失败：' + e.message);
+  }
+}
+
+function renderPinnedCountries(){
+  const box = document.getElementById('pinnedCountries');
+  const pinned = countriesData.filter(c => c.pinned);
+  box.innerHTML = pinned.map(c =>
+    `<span class="chip" data-cc="${c.country_code}" onclick="selectCountryCode('${c.country_code}')">${flagEmoji(c.country_code)} ${c.chinese_name} (${c.provider_count})</span>`
+  ).join('');
+  highlightPinned();
+}
+
+function selectCountryCode(code){
+  document.getElementById('countrySearch').value = '';
+  renderCountrySelect();
+  const sel = document.getElementById('countrySelect');
+  const match = countriesData.find(c => c.country_code === code);
+  if(match){
+    sel.value = match.location_id;
+    onCountryChanged();
+  }
+}
+
+function highlightPinned(){
+  const selId = document.getElementById('countrySelect').value;
+  const cur = countriesData.find(c => c.location_id === selId);
+  document.querySelectorAll('#pinnedCountries .chip').forEach(el => {
+    el.classList.toggle('active', cur && el.dataset.cc === cur.country_code);
+  });
+}
+
+function renderCountrySelect(){
+  const q = (document.getElementById('countrySearch').value || '').trim().toLowerCase();
+  const sel = document.getElementById('countrySelect');
+  const prev = sel.value;
+  const list = countriesData.filter(c => !q ||
+    c.chinese_name.toLowerCase().includes(q) ||
+    c.name.toLowerCase().includes(q) ||
+    c.country_code.toLowerCase().includes(q));
+  sel.innerHTML = list.map(c =>
+    `<option value="${c.location_id}">${flagEmoji(c.country_code)} ${c.chinese_name} (${c.country_code}) · ${c.provider_count} 节点</option>`
+  ).join('');
+  if(prev && list.some(c => c.location_id === prev)) sel.value = prev;
+  else if(list.some(c => c.country_code === 'US')) sel.value = list.find(c => c.country_code === 'US').location_id;
+  highlightPinned();
+}
+
+function onCountryChanged(){
+  highlightPinned();
+  const selId = document.getElementById('countrySelect').value;
+  const cur = countriesData.find(c => c.location_id === selId);
+  const ispSel = document.getElementById('ispSelect');
+  const list = (cur && ispMap[cur.country_code]) ? ispMap[cur.country_code] : [];
+  ispSel.innerHTML = '<option value="">不限（所有家宽运营商）</option>' +
+    list.map(i => `<option value="${i.name}">${i.name}${i.recommended ? ' ★推荐' : ''}</option>`).join('');
+}
+
+function applyPreset(name){
+  ['std','strict','fast'].forEach(k => document.getElementById('preset-'+k).classList.remove('active'));
+  if(name === 'standard'){
+    document.getElementById('preset-std').classList.add('active');
+    document.getElementById('reqRes').checked = true;
+    document.getElementById('reqNative').checked = false;
+    document.getElementById('reqCleanBl').checked = true;
+    document.getElementById('fraudMax').value = 30;
+    document.getElementById('latencyMax').value = 3500;
+    document.getElementById('confirmWait').value = 12;
+  } else if(name === 'strict'){
+    document.getElementById('preset-strict').classList.add('active');
+    document.getElementById('reqRes').checked = true;
+    document.getElementById('reqNative').checked = true;
+    document.getElementById('reqCleanBl').checked = true;
+    document.getElementById('fraudMax').value = 20;
+    document.getElementById('latencyMax').value = 3000;
+    document.getElementById('confirmWait').value = 18;
+  } else {
+    document.getElementById('preset-fast').classList.add('active');
+    document.getElementById('reqRes').checked = true;
+    document.getElementById('reqNative').checked = false;
+    document.getElementById('reqCleanBl').checked = false;
+    document.getElementById('fraudMax').value = 40;
+    document.getElementById('latencyMax').value = 1500;
+    document.getElementById('confirmWait').value = 6;
+  }
+}
+
+async function toggleHunt(){
+  if(appState && appState.hunting){
+    await api('/api/hunt/stop','POST',{});
+    toast('正在停止优选...');
+    await refreshState();
+    return;
+  }
+  const selId = document.getElementById('countrySelect').value;
+  const country = countriesData.find(c => c.location_id === selId);
+  if(!country) return toast('请先选择目标国家');
+  const ispVal = document.getElementById('ispSelect').value;
+  const body = {
+    country_location_id: country.location_id,
+    country_code: country.country_code,
+    country_name: country.chinese_name,
+    mode: document.getElementById('modeSelect').value,
+    isps: ispVal ? [ispVal] : [],
+    require_residential: document.getElementById('reqRes').checked,
+    require_native: document.getElementById('reqNative').checked,
+    require_clean_blacklist: document.getElementById('reqCleanBl').checked,
+    require_not_proxy: true,
+    fraud_max: parseInt(document.getElementById('fraudMax').value || '30', 10),
+    latency_max_ms: parseInt(document.getElementById('latencyMax').value || '3500', 10),
+    max_attempts: parseInt(document.getElementById('maxAttempts').value || '25', 10),
+    warmup_seconds: 4,
+    confirm_wait_sec: parseInt(document.getElementById('confirmWait').value || '12', 10),
+    skip_cached: true,
+    replace_existing_proxy: document.getElementById('replaceOld').checked,
+    auto_connect_proxy: document.getElementById('autoConnect').checked,
+    auto_enable_system_proxy: document.getElementById('autoSysProxy').checked
+  };
+  try{
+    await api('/api/hunt/start','POST', body);
+    toast(`开始优选 ${country.chinese_name} 家宽...`);
+    await refreshState();
+  }catch(e){ toast('启动失败：' + e.message); }
+}
+
+async function clearCache(){
+  await api('/api/cache/clear','POST',{});
+  toast('节点缓存已清空');
+  await refreshState();
+}
+
+async function toggleSystemProxy(forceTakeover){
+  const cur = appState?.proxy_status?.system_proxy_enabled;
+  try{
+    await api('/api/proxy/system','POST',{ enabled: !cur, force_takeover: forceTakeover });
+    toast(!cur ? 'Windows 系统代理已开启' : 'Windows 系统代理已关闭');
+    await refreshState();
+  }catch(e){
+    if(!cur && !forceTakeover && confirm(e.message + '\n\n是否强制接管 Windows 系统代理？')){
+      await toggleSystemProxy(true);
+    } else {
+      toast(e.message);
+    }
+  }
+}
+
+async function disconnectProxy(){
+  await api('/api/proxy/disconnect','POST',{});
+  toast('已断开本地代理');
+  await refreshState();
+}
+
+async function saveProxySettings(){
+  const domains = (document.getElementById('prefBypassDomains').value || '')
+    .split(',').map(s=>s.trim()).filter(Boolean);
+  try{
+    await api('/api/proxy/settings','POST',{
+      proxy_port: parseInt(document.getElementById('prefProxyPort').value || '18790', 10),
+      web_port: __WEB_PORT__,
+      routing_mode: document.getElementById('prefRoutingMode').value,
+      lan_share: document.getElementById('prefLanShare').checked,
+      custom_bypass_domains: domains,
+      drift_watchdog_enabled: true,
+      drift_check_interval_sec: 180,
+      proxycheck_api_key: document.getElementById('prefPcKey').value.trim() || null
+    });
+    toast('设置已保存');
+    await refreshState();
+  }catch(e){ toast('保存失败：' + e.message); }
+}
+
+async function fetchExports(){
+  exportsCache = await api('/api/export');
+  return exportsCache;
+}
+
+async function copyExport(key){
+  try{
+    const ex = await fetchExports();
+    await copyText(ex[key] || '');
+  }catch(e){ toast('导出失败：' + e.message); }
+}
+
+async function openShadowrocket(){
+  try{
+    const ex = await fetchExports();
+    const link = ex.shadowrocket_deeplink;
+    if(/iPhone|iPad|iPod/i.test(navigator.userAgent)){
+      window.location.href = link;
+    } else {
+      openQrModal('shadowrocket');
+    }
+  }catch(e){ toast('生成小火箭链接失败：' + e.message); }
+}
+
+function downloadSub(file){
+  if(!appState?.sub_base) return;
+  window.open(appState.sub_base + '/' + file, '_blank');
+}
+
+async function copyText(txt){
+  try{
+    await navigator.clipboard.writeText(txt);
+    toast('已复制到剪贴板');
+  }catch{
+    const ta = document.createElement('textarea');
+    ta.value = txt; document.body.appendChild(ta); ta.select();
+    document.execCommand('copy'); document.body.removeChild(ta);
+    toast('已复制到剪贴板');
+  }
+}
+
+function appendLog(ev){
+  const box = document.getElementById('logBox');
+  const d = new Date(ev.time || Date.now());
+  const tm = d.toTimeString().slice(0,8);
+  const cls = ev.level === 'ok' ? 'log-ok' : ev.level === 'warn' ? 'log-warn' : ev.level === 'error' ? 'log-error' : '';
+  const div = document.createElement('div');
+  div.className = 'log-line ' + cls;
+  div.innerHTML = `<span class="log-tm">${tm}</span>` + escapeHtml(ev.message || '');
+  box.appendChild(div);
+  while(box.children.length > 260) box.removeChild(box.firstChild);
+  box.scrollTop = box.scrollHeight;
+}
+
+function clearLogView(){ document.getElementById('logBox').innerHTML = ''; }
+function escapeHtml(s){ return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+function renderState(s){
+  appState = s;
+  const pill = document.getElementById('statusPill');
+  if(s.hunting){
+    pill.className = 'pill warn';
+    pill.innerHTML = `<span class="dot"></span><span>优选进行中 · 第 ${s.stats.attempts} 次</span>`;
+  } else if(s.locked && s.proxy_status.running){
+    pill.className = 'pill ok';
+    pill.innerHTML = `<span class="dot"></span><span>已锁定 ${s.locked.country_name} 家宽 · ${s.locked.ip}</span>`;
+  } else {
+    pill.className = 'pill';
+    pill.innerHTML = `<span class="dot"></span><span>待机</span>`;
+  }
+
+  // Account
+  const acc = s.account;
+  document.getElementById('accDisconnected').style.display = acc.connected ? 'none' : 'block';
+  document.getElementById('accConnected').style.display = acc.connected ? 'block' : 'none';
+  const accBadge = document.getElementById('accBadge');
+  accBadge.textContent = acc.connected ? (acc.plan_pro ? 'Pro 账号' : '已连接 · 免费版') : '未连接';
+  accBadge.className = 'badge ' + (acc.connected ? 'ok' : '');
+  if(acc.connected){
+    document.getElementById('accIdentity').textContent = acc.email_masked || acc.network_name || ('模式: ' + acc.auth_mode);
+    document.getElementById('accPlanText').textContent = `代理槽位：${acc.active_proxy_count}/${acc.slot_limit} · ${acc.persist_credentials ? 'DPAPI 已加密保存' : '仅内存临时会话'}`;
+  }
+
+  // Hunt button & stats
+  const hBtn = document.getElementById('huntBtn');
+  if(s.hunting){
+    hBtn.className = 'danger big';
+    hBtn.textContent = '⏹ 停止优选并清理未确认节点';
+  } else {
+    hBtn.className = 'primary big';
+    hBtn.textContent = '🚀 一键优选家宽并锁定代理';
+  }
+  document.getElementById('stAttempts').textContent = s.stats.attempts;
+  document.getElementById('stRejected').textContent = s.stats.rejected;
+  document.getElementById('stCandidates').textContent = s.stats.candidates_total || '-';
+  document.getElementById('stQualified').textContent = s.stats.qualified;
+  document.getElementById('cacheCount').textContent = s.cache_count;
+
+  // Preferences sync (only when not focused)
+  if(document.activeElement?.id !== 'prefProxyPort') document.getElementById('prefProxyPort').value = s.preferences.proxy_port;
+  if(document.activeElement?.id !== 'prefRoutingMode') document.getElementById('prefRoutingMode').value = s.preferences.routing_mode;
+  document.getElementById('prefLanShare').checked = !!s.preferences.lan_share;
+
+  // Locked card
+  const locked = s.locked;
+  const ps = s.proxy_status;
+  document.getElementById('noLockedBox').style.display = locked ? 'none' : 'block';
+  document.getElementById('lockedBox').style.display = locked ? 'block' : 'none';
+
+  const db = document.getElementById('driftBadge');
+  if(!locked){
+    db.textContent = '未连接'; db.className = 'badge';
+  } else if(ps.drift_status && ps.drift_status.startsWith('drifted:')){
+    db.textContent = '⚠ 出口漂移'; db.className = 'badge err';
+  } else if(ps.running){
+    db.textContent = ps.system_proxy_enabled ? '🟢 系统代理生效中' : '🟢 本地代理运行中';
+    db.className = 'badge ok';
+  } else {
+    db.textContent = '已锁定（代理未启）'; db.className = 'badge warn';
+  }
+
+  if(locked){
+    document.getElementById('lockedTypeTag').textContent =
+      locked.is_native === true ? '✅ 已锁定原生住宅家宽' : '✅ 已锁定住宅家宽';
+    document.getElementById('lockedMeta').textContent =
+      `单出口 ${locked.single_exit_probes} · 纯净度 ${locked.purity_score}/100 · ${Math.round(locked.latency_ms)}ms`;
+    document.getElementById('lockedIp').textContent = locked.ip;
+    document.getElementById('lockedGeo').textContent =
+      `${flagEmoji(locked.country_code)} ${locked.country_name} ${locked.region || ''} ${locked.city || ''} · ${locked.isp || locked.org || '住宅宽带'} ${locked.asn || ''}`;
+
+    const diag = locked.diagnostics || {};
+    const badges = [];
+    if(diag.ippure_residential === true) badges.push(`<span class="badge ok">IPPure 家宽 ✓</span>`);
+    if(diag.ippure_broadcast === false) badges.push(`<span class="badge ok">原生 IP ✓</span>`);
+    if(diag.ippure_fraud_score != null) badges.push(`<span class="badge">IPPure 风险 ${diag.ippure_fraud_score}</span>`);
+    if(diag.proxycheck_type) badges.push(`<span class="badge ok">proxycheck: ${diag.proxycheck_type}</span>`);
+    if(diag.scamalytics_score != null) badges.push(`<span class="badge">Scamalytics ${diag.scamalytics_score}</span>`);
+    if(diag.rdap_port43) badges.push(`<span class="badge">RIR ${diag.rdap_port43}</span>`);
+    document.getElementById('diagBadges').innerHTML = badges.join('');
+
+    document.getElementById('localProxyAddr').textContent = ps.running
+      ? `${ps.bind_address}:${ps.port}`
+      : '未启动';
+    document.getElementById('trafficStats').textContent =
+      `↓ ${formatBytes(ps.speed_down_bps)}/s · ↑ ${formatBytes(ps.speed_up_bps)}/s · ${ps.active_connections} 连接`;
+
+    const sysBtn = document.getElementById('sysProxyBtn');
+    if(ps.system_proxy_enabled){
+      sysBtn.className = 'danger';
+      sysBtn.textContent = '关闭 Windows 系统代理';
+    } else {
+      sysBtn.className = 'ok';
+      sysBtn.textContent = '开启 Windows 系统代理（立即生效）';
+    }
+  }
+}
+
+async function refreshState(){
+  try{
+    const s = await api('/api/state');
+    renderState(s);
+  }catch(e){}
+}
+
+// SSE Connection
+function connectSse(){
+  const es = new EventSource('/api/events?token=' + encodeURIComponent(API_TOKEN));
+  es.onmessage = (e) => {
+    try{
+      const ev = JSON.parse(e.data);
+      appendLog(ev);
+      if(['hunt_started','hunt_succeeded','hunt_stopped','hunt_error','hunt_exhausted','attempt_rejected','proxy','auth','state','drift'].includes(ev.type)){
+        refreshState();
+      }
+    }catch{}
+  };
+  es.onerror = () => {
+    es.close();
+    setTimeout(connectSse, 3000);
+  };
+}
+
+// Minimal Pure-JS Offline QR Matrix (Byte mode, QR v1-v10, ECC-L)
+const QR = (function(){
+  const EXP=new Uint8Array(512), LOG=new Uint8Array(256);
+  for(let i=0,x=1;i<255;i++){ EXP[i]=x; LOG[x]=i; x=(x<<1)^(x>=128?0x11d:0); }
+  for(let i=255;i<512;i++) EXP[i]=EXP[i-255];
+  function mul(a,b){ return a&&b ? EXP[LOG[a]+LOG[b]] : 0; }
+  function polyMul(p,q){ const r=new Uint8Array(p.length+q.length-1); for(let i=0;i<p.length;i++)for(let j=0;j<q.length;j++)r[i+j]^=mul(p[i],q[j]); return r; }
+  function rsGen(n){ let p=new Uint8Array([1]); for(let i=0;i<n;i++) p=polyMul(p,new Uint8Array([1,EXP[i]])); return p; }
+  function rsEcc(data, ecLen){
+    const gen = rsGen(ecLen), msg = new Uint8Array(data.length + ecLen); msg.set(data);
+    for(let i=0;i<data.length;i++){ const c=msg[i]; if(c) for(let j=0;j<gen.length;j++) msg[i+j]^=mul(gen[j],c); }
+    return msg.slice(data.length);
+  }
+  // [ver]: [totalCodewords, ecPerBlock, blocksG1, dataG1, blocksG2, dataG2, alignPos]
+  const V = {
+    1:[26,7,1,19,0,0,[]], 2:[44,10,1,34,0,0,[6,18]], 3:[70,15,1,55,0,0,[6,22]],
+    4:[100,20,1,80,0,0,[6,26]], 5:[134,26,1,108,0,0,[6,30]], 6:[172,18,2,68,0,0,[6,34]],
+    7:[196,20,2,78,0,0,[6,22,38]], 8:[242,24,2,97,0,0,[6,24,42]], 9:[292,30,2,116,0,0,[6,26,46]],
+    10:[346,18,2,68,2,69,[6,28,50]]
+  };
+  function encode(text){
+    const bytes = new TextEncoder().encode(text);
+    let ver = 1;
+    while(ver <= 10){
+      const cap = V[ver][2]*V[ver][3] + V[ver][4]*V[ver][5];
+      const hdrBytes = ver < 10 ? 2 : 3;
+      if(bytes.length + hdrBytes <= cap) break;
+      ver++;
+    }
+    if(ver > 10) return null;
+    const [, ecPer, b1, d1, b2, d2, align] = V[ver];
+    const cap = b1*d1 + b2*d2;
+    const bits = [];
+    const push = (val, len) => { for(let i=len-1;i>=0;i--) bits.push((val>>i)&1); };
+    push(0b0100, 4);
+    push(bytes.length, ver < 10 ? 8 : 16);
+    bytes.forEach(b => push(b, 8));
+    push(0, Math.min(4, cap*8 - bits.length));
+    while(bits.length % 8) bits.push(0);
+    const cw = [];
+    for(let i=0;i<bits.length;i+=8){ let v=0; for(let j=0;j<8;j++) v=(v<<1)|bits[i+j]; cw.push(v); }
+    for(let i=0; cw.length < cap; i++) cw.push(i%2===0 ? 0xEC : 0x11);
+    const blocks=[], ecs=[];
+    let off=0;
+    for(let i=0;i<b1;i++){ const sl=new Uint8Array(cw.slice(off,off+d1)); off+=d1; blocks.push(sl); ecs.push(rsEcc(sl,ecPer)); }
+    for(let i=0;i<b2;i++){ const sl=new Uint8Array(cw.slice(off,off+d2)); off+=d2; blocks.push(sl); ecs.push(rsEcc(sl,ecPer)); }
+    const stream=[];
+    const maxD = Math.max(d1,d2);
+    for(let i=0;i<maxD;i++) blocks.forEach(b=>{ if(i<b.length) stream.push(b[i]); });
+    for(let i=0;i<ecPer;i++) ecs.forEach(e=>stream.push(e[i]));
+
+    const sz = ver*4 + 17;
+    const m = Array.from({length:sz}, ()=>new Int8Array(sz));
+    const func = Array.from({length:sz}, ()=>new Uint8Array(sz));
+    const setF = (r,c,v) => { if(r>=0&&c>=0&&r<sz&&c<sz){ m[r][c]=v?1:0; func[r][c]=1; } };
+    const finder = (r0,c0) => {
+      for(let r=-1;r<=7;r++) for(let c=-1;c<=7;c++){
+        const d = Math.max(Math.abs(r-3), Math.abs(c-3));
+        setF(r0+r, c0+c, d!==2 && d<=3);
+      }
+    };
+    finder(0,0); finder(0,sz-7); finder(sz-7,0);
+    for(let i=8;i<sz-8;i++){ setF(6,i,i%2===0); setF(i,6,i%2===0); }
+    for(const r of align) for(const c of align){
+      if((r===6&&c===6)||(r===6&&c===sz-7)||(r===sz-7&&c===6)) continue;
+      for(let dr=-2;dr<=2;dr++) for(let dc=-2;dc<=2;dc++) setF(r+dr,c+dc,Math.max(Math.abs(dr),Math.abs(dc))!==1);
+    }
+    for(let i=0;i<=8;i++){ if(i!==6){ setF(8,i,0); setF(i,8,0); } }
+    for(let i=0;i<8;i++){ setF(8,sz-1-i,0); setF(sz-1-i,8,0); }
+    setF(sz-8,8,1);
+    if(ver>=7){
+      let rem=ver; for(let i=0;i<12;i++) rem=(rem<<1)^((rem>>11)*0x1F25);
+      const vb = (ver<<12)|rem;
+      for(let i=0;i<18;i++){ const b=(vb>>i)&1; setF(Math.floor(i/3), sz-11+(i%3), b); setF(sz-11+(i%3), Math.floor(i/3), b); }
+    }
+    // Place data bits with mask 0 ((r+c)%2==0)
+    let bi=0;
+    for(let col=sz-1; col>=1; col-=2){
+      if(col===6) col--;
+      const up = ((sz-1-col)>>1)%2===0;
+      for(let k=0;k<sz;k++){
+        const r = up ? sz-1-k : k;
+        for(const c of [col, col-1]){
+          if(func[r][c]) continue;
+          const bit = bi < stream.length*8 ? ((stream[bi>>3] >> (7-(bi&7))) & 1) : 0;
+          bi++;
+          m[r][c] = bit ^ (((r+c)%2===0)?1:0);
+        }
+      }
+    }
+    // Format info for ECC-L (01) + Mask 0 (000) => 0b01000 => BCH = 0x77C4
+    const fmt = 0x77C4;
+    for(let i=0;i<=5;i++) m[8][i]=(fmt>>(14-i))&1;
+    m[8][7]=(fmt>>8)&1; m[8][8]=(fmt>>7)&1; m[7][8]=(fmt>>6)&1;
+    for(let i=9;i<15;i++) m[14-i][8]=(fmt>>(14-i))&1;
+    for(let i=0;i<8;i++) m[8][sz-1-i]=(fmt>>i)&1;
+    for(let i=8;i<15;i++) m[sz-15+i][8]=(fmt>>i)&1;
+    return m;
+  }
+  function toSvg(text, px=220){
+    const m = encode(text);
+    if(!m) return `<div style="color:#333;padding:12px">链接较长，请直接点击下方复制链接按钮</div>`;
+    const sz = m.length, q = 3, tot = sz + q*2;
+    let d = '';
+    for(let r=0;r<sz;r++) for(let c=0;c<sz;c++) if(m[r][c]) d += `M${c+q},${r+q}h1v1h-1z`;
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${px}" height="${px}" viewBox="0 0 ${tot} ${tot}"><rect width="${tot}" height="${tot}" fill="#fff"/><path d="${d}" fill="#0f172a"/></svg>`;
+  }
+  return { toSvg };
+})();
+
+async function openQrModal(mode){
+  const modal = document.getElementById('qrModal');
+  const title = document.getElementById('qrTitle');
+  const desc = document.getElementById('qrDesc');
+  const canvas = document.getElementById('qrCanvas');
+  const inp = document.getElementById('qrUrlText');
+
+  if(mode === 'mobile'){
+    if(!appState?.mobile_url) return toast('未检测到局域网 IP');
+    if(!appState.preferences.lan_share){
+      toast('提示：请在代理设置中开启「局域网共享」并重启程序以允许手机访问');
+    }
+    title.textContent = '📱 iPhone 扫码打开手机控制台';
+    desc.textContent = '与电脑连接同一 Wi-Fi 后，用 iPhone 相机扫码在 Safari 打开（建议点底部分享 -> 添加到主屏幕）。';
+    inp.value = appState.mobile_url;
+    canvas.innerHTML = QR.toSvg(appState.mobile_url, 220);
+  } else {
+    try{
+      const ex = await fetchExports();
+      title.textContent = '🚀 小火箭 (Shadowrocket) 扫码导入';
+      desc.textContent = '打开 iPhone 小火箭点击左上角扫一扫，立即导入已锁定的家宽节点并直连！';
+      inp.value = ex.shadowrocket_deeplink;
+      canvas.innerHTML = QR.toSvg(ex.shadowrocket_deeplink, 220);
+    }catch(e){ return toast('请先锁定一个家宽节点'); }
+  }
+  modal.classList.add('open');
+}
+function closeQrModal(){ document.getElementById('qrModal').classList.remove('open'); }
+
+// Init
+loadLocations();
+refreshState();
+connectSse();
+setInterval(refreshState, 2500);
+</script>
+</body>
+</html>
+""";
+}

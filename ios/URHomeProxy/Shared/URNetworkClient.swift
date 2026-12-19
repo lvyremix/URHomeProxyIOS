@@ -1,0 +1,305 @@
+import Foundation
+
+public enum URNetworkError: LocalizedError {
+    case auth(String)
+    case slotFull(String)
+    case rateLimited(String)
+    case api(String)
+    case network(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .auth(let m), .slotFull(let m), .rateLimited(let m), .api(let m), .network(let m):
+            return m
+        }
+    }
+}
+
+public final class URNetworkClient: Sendable {
+    public static let baseUrl = "https://api.bringyour.com"
+    private let session: URLSession
+
+    public init() {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 25
+        cfg.timeoutIntervalForResource = 35
+        self.session = URLSession(configuration: cfg)
+    }
+
+    public func fetchLocations() async throws -> [CountryOption] {
+        let dict = try await requestJSON(method: "GET", path: "/network/provider-locations", token: nil, body: nil)
+        guard let list = dict["locations"] as? [[String: Any]] else { return [] }
+        var byCode: [String: CountryOption] = [:]
+        for item in list {
+            guard (item["location_type"] as? String)?.lowercased() == "country",
+                  let locId = item["location_id"] as? String, !locId.isEmpty,
+                  let cc = (item["country_code"] as? String)?.uppercased(), cc.count == 2 else { continue }
+            let name = (item["name"] as? String) ?? (item["country"] as? String) ?? cc
+            let count = (item["provider_count"] as? Int) ?? Int((item["provider_count"] as? Double) ?? 0)
+            let opt = CountryOption(
+                locationId: locId,
+                countryCode: cc,
+                name: name,
+                chineseName: CountryCatalog.chineseName(for: cc, fallback: name),
+                providerCount: count,
+                pinned: CountryCatalog.pinnedCodes.contains(cc)
+            )
+            if let old = byCode[cc], old.providerCount >= opt.providerCount { continue }
+            byCode[cc] = opt
+        }
+        return CountryCatalog.sort(Array(byCode.values))
+    }
+
+    public func redeemAuthCode(_ code: String) async throws -> String {
+        let cleaned = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { throw URNetworkError.auth("授权码不能为空") }
+        let dict = try await requestJSON(
+            method: "POST",
+            path: "/auth/code-login",
+            token: nil,
+            body: ["auth_code": cleaned, "request_id": UUID().uuidString]
+        )
+        guard let jwt = dict["by_jwt"] as? String, !jwt.isEmpty else {
+            throw URNetworkError.auth("授权码无效或已过期")
+        }
+        return jwt
+    }
+
+    public func createApiKey(jwt: String, name: String = "URHomeProxy-iOS") async throws -> String {
+        let dict = try await requestJSON(
+            method: "POST",
+            path: "/account/api-key",
+            token: jwt,
+            body: ["name": name]
+        )
+        guard let key = dict["api_key"] as? String, !key.isEmpty else {
+            throw URNetworkError.api("换取长期 API Key 失败")
+        }
+        return key
+    }
+
+    public func createGuestJwt() async throws -> String {
+        let dict = try await requestJSON(
+            method: "POST",
+            path: "/auth/network-create",
+            token: nil,
+            body: ["terms": true]
+        )
+        if let net = dict["network"] as? [String: Any],
+           let jwt = net["by_jwt"] as? String, !jwt.isEmpty {
+            return jwt
+        }
+        throw URNetworkError.auth("无法申请访客凭证，请使用 ur.io 免费账号授权码登录")
+    }
+
+    public func listProxies(token: String) async throws -> (proxies: [ProxyEndpoint], planPro: Bool) {
+        let dict = try await requestJSON(method: "GET", path: "/network/proxies", token: token, body: nil)
+        let plan = dict["plan"] as? [String: Any]
+        let planPro = (plan?["pro"] as? Bool) ?? false
+        let clients = (dict["clients"] as? [[String: Any]]) ?? []
+        var result: [ProxyEndpoint] = []
+        for entry in clients {
+            guard let pc = entry["proxy_client"] as? [String: Any] else { continue }
+            let cid = (entry["client_id"] as? String) ?? (pc["client_id"] as? String) ?? ""
+            guard !cid.isEmpty else { continue }
+            let host = (pc["proxy_host"] as? String) ?? ""
+            let httpPort = (pc["http_proxy_port"] as? Int) ?? 0
+            let httpsPort = pc["https_proxy_port"] as? Int
+            let authTok = (pc["auth_token"] as? String) ?? ""
+            result.append(ProxyEndpoint(
+                clientId: cid,
+                proxyHost: host,
+                httpProxyPort: httpPort,
+                httpsProxyPort: httpsPort,
+                authToken: authTok,
+                httpsProxyUrl: pc["https_proxy_url"] as? String,
+                httpProxyUrl: pc["http_proxy_url"] as? String,
+                description: entry["description"] as? String,
+                providerClientId: nil
+            ))
+        }
+        return (result, planPro)
+    }
+
+    public func findProviders(
+        token: String,
+        locationId: String,
+        excludeClientIds: [String] = [],
+        count: Int = 200
+    ) async throws -> [ProviderCandidate] {
+        let body: [String: Any] = [
+            "specs": [["location_id": locationId]],
+            "count": count,
+            "exclude_client_ids": excludeClientIds
+        ]
+        let dict = try await requestJSON(method: "POST", path: "/network/find-providers2", token: token, body: body)
+        guard let arr = dict["providers"] as? [[String: Any]] else { return [] }
+        return arr.compactMap { p in
+            guard let cid = p["client_id"] as? String, !cid.isEmpty else { return nil }
+            let tier = (p["tier"] as? Int) ?? 999
+            let bw = (p["estimated_bytes_per_second"] as? Int64) ?? Int64((p["estimated_bytes_per_second"] as? Int) ?? 0)
+            let rep = (p["reputation_failed_names"] as? [String]) ?? []
+            let loc = p["location"] as? [String: Any]
+            return ProviderCandidate(
+                clientId: cid,
+                tier: tier,
+                estimatedBytesPerSecond: bw,
+                reputationFailedNames: rep,
+                region: loc?["region"] as? String,
+                city: loc?["city"] as? String,
+                countryCode: (loc?["country_code"] as? String)?.uppercased()
+            )
+        }
+    }
+
+    public func createProxy(
+        token: String,
+        locationId: String?,
+        providerClientId: String?,
+        description: String
+    ) async throws -> ProxyEndpoint {
+        let connectTarget: [String: Any]
+        if let pid = providerClientId, !pid.isEmpty {
+            connectTarget = ["client_id": pid]
+        } else if let lid = locationId, !lid.isEmpty {
+            connectTarget = ["location_id": lid]
+        } else {
+            throw URNetworkError.api("必须指定国家或提供商节点")
+        }
+
+        let payload: [String: Any] = [
+            "description": description,
+            "device_spec": "resident proxy ios",
+            "proxy_config": [
+                "enable_wg": false,
+                "initial_device_state": [
+                    "location": ["connect_location_id": connectTarget],
+                    "performance_profile": [
+                        "window_type": "quality",
+                        "window_size": [
+                            "window_size_min": 1,
+                            "window_size_max": 1,
+                            "window_size_hard_max": 1
+                        ]
+                    ]
+                ]
+            ]
+        ]
+
+        let dict = try await requestJSON(method: "POST", path: "/network/auth-client", token: token, body: payload)
+        let res = dict["proxy_config_result"] as? [String: Any]
+        let cid = (dict["client_id"] as? String) ?? (res?["client_id"] as? String) ?? ""
+        let host = (res?["proxy_host"] as? String) ?? ""
+        let httpPort = (res?["http_proxy_port"] as? Int) ?? 0
+        let httpsPort = res?["https_proxy_port"] as? Int
+        let authTok = (res?["auth_token"] as? String) ?? ""
+
+        if !cid.isEmpty && (host.isEmpty || httpPort == 0 || authTok.isEmpty) {
+            let (list, _) = try await listProxies(token: token)
+            if let found = list.first(where: { $0.clientId == cid }) {
+                return ProxyEndpoint(
+                    clientId: found.clientId,
+                    proxyHost: found.proxyHost,
+                    httpProxyPort: found.httpProxyPort,
+                    httpsProxyPort: found.httpsProxyPort,
+                    authToken: found.authToken,
+                    httpsProxyUrl: found.httpsProxyUrl,
+                    httpProxyUrl: found.httpProxyUrl,
+                    description: found.description,
+                    providerClientId: providerClientId
+                )
+            }
+        }
+
+        guard !cid.isEmpty, !host.isEmpty, httpPort > 0, !authTok.isEmpty else {
+            if !cid.isEmpty { try? await removeClient(token: token, clientId: cid) }
+            throw URNetworkError.api("创建代理缺少必要连接字段")
+        }
+
+        return ProxyEndpoint(
+            clientId: cid,
+            proxyHost: host,
+            httpProxyPort: httpPort,
+            httpsProxyPort: httpsPort,
+            authToken: authTok,
+            httpsProxyUrl: res?["https_proxy_url"] as? String,
+            httpProxyUrl: res?["http_proxy_url"] as? String,
+            description: description,
+            providerClientId: providerClientId
+        )
+    }
+
+    public func removeClient(token: String, clientId: String) async throws {
+        _ = try await requestJSON(
+            method: "POST",
+            path: "/network/remove-client",
+            token: token,
+            body: ["client_id": clientId]
+        )
+    }
+
+    private func requestJSON(
+        method: String,
+        path: String,
+        token: String?,
+        body: [String: Any]?
+    ) async throws -> [String: Any] {
+        guard let url = URL(string: Self.baseUrl + path) else {
+            throw URNetworkError.api("无效 URL")
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let token, !token.isEmpty {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        if let body {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: req)
+        } catch {
+            throw URNetworkError.network("网络请求失败：\(error.localizedDescription)")
+        }
+
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let dict = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        let errMsg = extractErrorMessage(dict)
+
+        if !errMsg.isEmpty {
+            throw classifyError(errMsg, status: status)
+        }
+        if status >= 400 {
+            let msg = (dict["message"] as? String) ?? "URnetwork 返回 HTTP \(status)"
+            throw classifyError(msg, status: status)
+        }
+        return dict
+    }
+
+    private func extractErrorMessage(_ dict: [String: Any]) -> String {
+        if let err = dict["error"] as? String { return err }
+        if let err = dict["error"] as? [String: Any] {
+            if let m = err["message"] as? String, !m.isEmpty { return m }
+            if let c = err["code"] as? String, !c.isEmpty { return c }
+        }
+        return ""
+    }
+
+    private func classifyError(_ msg: String, status: Int) -> URNetworkError {
+        let lower = msg.lowercased()
+        if lower.contains("active proxy is reached") || lower.contains("limit of 1 active proxy") {
+            return .slotFull(msg)
+        }
+        if status == 429 || lower.contains("proxies a minute") || lower.contains("per minute") || lower.contains("rate limit") {
+            return .rateLimited(msg)
+        }
+        if status == 401 || status == 403 || lower.contains("unauthorized") || lower.contains("expired") {
+            return .auth(msg)
+        }
+        return .api(msg)
+    }
+}

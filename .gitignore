@@ -1,0 +1,17 @@
+# .NET / Windows build intermediates
+windows/**/bin/
+windows/**/obj/
+*.user
+*.suo
+
+# Xcode / iOS build intermediates
+ios/**/build/
+ios/**/DerivedData/
+*.xcarchive
+*.xcuserdata
+
+# Python / OS artifacts
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db

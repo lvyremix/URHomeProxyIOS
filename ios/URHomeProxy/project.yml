@@ -1,0 +1,49 @@
+name: URHomeProxy
+options:
+  bundleIdPrefix: com.urhomeproxy
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+targets:
+  URHomeProxy:
+    type: application
+    platform: iOS
+    sources:
+      - path: URHomeProxy
+      - path: Shared
+    info:
+      path: URHomeProxy/Info.plist
+    entitlements:
+      path: URHomeProxy/URHomeProxy.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.urhomeproxy.app
+        INFOPLIST_FILE: URHomeProxy/Info.plist
+        CODE_SIGN_ENTITLEMENTS: URHomeProxy/URHomeProxy.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1,2"
+    dependencies:
+      - target: URHomeProxyTunnel
+        embed: true
+  URHomeProxyTunnel:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: URHomeProxyTunnel
+    info:
+      path: URHomeProxyTunnel/Info.plist
+    entitlements:
+      path: URHomeProxyTunnel/URHomeProxyTunnel.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.urhomeproxy.app.tunnel
+        INFOPLIST_FILE: URHomeProxyTunnel/Info.plist
+        CODE_SIGN_ENTITLEMENTS: URHomeProxyTunnel/URHomeProxyTunnel.entitlements
+        SKIP_INSTALL: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
