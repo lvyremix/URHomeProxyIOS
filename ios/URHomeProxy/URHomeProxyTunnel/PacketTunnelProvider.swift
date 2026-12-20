@@ -613,7 +613,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                         src.cancel()
                         dst.close()
                     } else {
-                        self?.pipeUpstreamToClient(from: src, to: dst)
+                        self.pipeUpstreamToClient(from: src, to: dst)
                     }
                 }
             } else {
