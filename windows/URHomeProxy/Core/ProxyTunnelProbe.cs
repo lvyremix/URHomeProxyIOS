@@ -80,10 +80,17 @@ public sealed class ProxyTunnelProbe : IProxyProbe
             TargetHost = targetHost
         }, token);
 
+        var hasCustomUa = extraHeaders is not null &&
+            extraHeaders.Keys.Any(k => k.Equals("User-Agent", StringComparison.OrdinalIgnoreCase));
+
         var httpReq = new StringBuilder()
             .Append($"GET {path} HTTP/1.1\r\n")
-            .Append($"Host: {targetHost}\r\n")
-            .Append("User-Agent: curl/8.7.1\r\n")
+            .Append($"Host: {targetHost}\r\n");
+
+        if (!hasCustomUa)
+            httpReq.Append("User-Agent: curl/8.7.1\r\n");
+
+        httpReq
             .Append("Accept-Encoding: identity\r\n")
             .Append("Connection: close\r\n");
 

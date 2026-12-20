@@ -26,17 +26,47 @@ public sealed class SplitRouter
         "bringyour.com", "ur.io"
     ];
 
-    private volatile string _mode = "smart"; // "smart" | "global"
+    private static readonly string[] SensitiveBusinessSuffixes =
+    [
+        "openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com",
+        "anthropic.com", "claude.ai",
+        "gemini.google.com", "generativelanguage.googleapis.com", "aistudio.google.com",
+        "perplexity.ai", "grok.com", "x.ai",
+        "tiktok.com", "tiktokv.com", "instagram.com", "facebook.com",
+        "x.com", "twitter.com", "reddit.com",
+        "netflix.com", "nflxvideo.net", "disneyplus.com",
+        "paypal.com", "stripe.com", "wise.com",
+        "amazon.com", "ebay.com", "shopify.com", "etsy.com"
+    ];
+
+    private volatile string _mode = "smart"; // "smart" | "global" | "focused"
     private volatile string[] _customBypass = [];
+    private volatile string[] _customProxy = [];
 
     public string Mode => _mode;
 
-    public void Configure(string mode, IEnumerable<string>? customBypassDomains = null)
+    public void Configure(
+        string mode,
+        IEnumerable<string>? customBypassDomains = null,
+        IEnumerable<string>? customProxyDomains = null)
     {
-        _mode = string.Equals(mode, "global", StringComparison.OrdinalIgnoreCase) ? "global" : "smart";
+        _mode = mode?.Trim().ToLowerInvariant() switch
+        {
+            "global" => "global",
+            "focused" => "focused",
+            _ => "smart"
+        };
         if (customBypassDomains is not null)
         {
             _customBypass = customBypassDomains
+                .Select(d => d.Trim().TrimStart('.').ToLowerInvariant())
+                .Where(d => !string.IsNullOrEmpty(d))
+                .Distinct()
+                .ToArray();
+        }
+        if (customProxyDomains is not null)
+        {
+            _customProxy = customProxyDomains
                 .Select(d => d.Trim().TrimStart('.').ToLowerInvariant())
                 .Where(d => !string.IsNullOrEmpty(d))
                 .Distinct()
@@ -59,10 +89,10 @@ public sealed class SplitRouter
         if (IPAddress.TryParse(normalized, out var ip))
         {
             if (IsPrivateOrLoopback(ip)) return RouteAction.Direct;
-            return RouteAction.Proxy;
+            return _mode == "focused" ? RouteAction.Direct : RouteAction.Proxy;
         }
 
-        // Custom bypass rules apply in both modes
+        // Custom bypass rules apply in all modes
         foreach (var domain in _customBypass)
         {
             if (MatchesSuffix(normalized, domain))
@@ -71,6 +101,21 @@ public sealed class SplitRouter
 
         if (_mode == "global")
             return RouteAction.Proxy;
+
+        if (_mode == "focused")
+        {
+            foreach (var domain in _customProxy)
+            {
+                if (MatchesSuffix(normalized, domain))
+                    return RouteAction.Proxy;
+            }
+            foreach (var suffix in SensitiveBusinessSuffixes)
+            {
+                if (MatchesSuffix(normalized, suffix))
+                    return RouteAction.Proxy;
+            }
+            return RouteAction.Direct;
+        }
 
         // Smart bypass mode: China domains & LAN suffixes direct, everything else via locked residential IP
         foreach (var suffix in BuiltinDirectSuffixes)

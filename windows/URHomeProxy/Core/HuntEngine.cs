@@ -20,8 +20,11 @@ public sealed class HuntEngine
     private readonly ConcurrentDictionary<string, string> _unconfirmedByAccount = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, DateTimeOffset> _lastCreateByAccount = new(StringComparer.OrdinalIgnoreCase);
     private List<AccountPoolItem> _lastHuntAccounts = [];
+    private TaskCompletionSource<ContinueDecision>? _continueTcs;
 
     public bool IsRunning { get; private set; }
+    public bool AwaitingContinue { get; private set; }
+    public HuntCheckpointInfo? PendingCheckpoint { get; private set; }
     public HuntRequest? CurrentRequest { get; private set; }
     public LockedResidentialResult? LockedResult { get; private set; }
     public HuntStats Stats { get; private set; } = FreshStats();
@@ -29,6 +32,18 @@ public sealed class HuntEngine
     public DateTimeOffset? EndedAt { get; private set; }
 
     public Func<LockedResidentialResult, HuntRequest, Task>? OnLockedAsync { get; set; }
+    public Func<string, string, string, Task>? OnNotifyAsync { get; set; }
+
+    public bool SubmitContinueDecision(ContinueDecision decision)
+    {
+        TaskCompletionSource<ContinueDecision>? tcs;
+        lock (_stateLock)
+        {
+            tcs = _continueTcs;
+            if (tcs is null || !AwaitingContinue) return false;
+        }
+        return tcs.TrySetResult(decision);
+    }
 
     public HuntEngine(IURNetworkClient urClient, IResidentialAnalyzer analyzer, ProviderCache cache)
     {
@@ -256,6 +271,9 @@ public sealed class HuntEngine
 
             var validAccounts = accounts.Where(a => !string.IsNullOrWhiteSpace(a.Token)).Take(4).ToList();
             IsRunning = true;
+            AwaitingContinue = false;
+            PendingCheckpoint = null;
+            _continueTcs = null;
             CurrentRequest = request;
             _lastHuntAccounts = validAccounts;
             _unconfirmedByAccount.Clear();
@@ -273,6 +291,7 @@ public sealed class HuntEngine
     {
         CancellationTokenSource? cts;
         Task? runningTask;
+        TaskCompletionSource<ContinueDecision>? continueTcs;
         List<AccountPoolItem> accounts;
         List<KeyValuePair<string, string>> stale;
 
@@ -280,8 +299,11 @@ public sealed class HuntEngine
         {
             cts = _huntCts;
             runningTask = _huntTask;
+            continueTcs = _continueTcs;
             accounts = _lastHuntAccounts.ToList();
         }
+
+        continueTcs?.TrySetResult(new ContinueDecision(false));
 
         if (cts is not null)
         {
@@ -312,6 +334,9 @@ public sealed class HuntEngine
         lock (_stateLock)
         {
             IsRunning = false;
+            AwaitingContinue = false;
+            PendingCheckpoint = null;
+            _continueTcs = null;
             EndedAt ??= DateTimeOffset.UtcNow;
         }
         Emit("hunt_stopped", "warn", "家宽优选已停止");
@@ -330,8 +355,14 @@ public sealed class HuntEngine
             _ => "固定节点锁定（流式翻页）"
         };
 
+        var policyLabel = req.OnBatchExhausted?.ToLowerInvariant() switch
+        {
+            "auto" => "无限续航",
+            "stop" => "到限停止",
+            _ => "满轮询问"
+        };
         Emit("hunt_started", "info",
-            $"开始优选 {countryLabel} · 模式={modeLabel} · 并发账号={workerAccounts.Count} · 最多尝试 {req.MaxAttempts} 次",
+            $"开始优选 {countryLabel} · 模式={modeLabel} · 并发账号={workerAccounts.Count} · 每批 {req.MaxAttempts} 轮（{policyLabel}）",
             new { request = req, workers = workerAccounts.Count });
 
         try
@@ -394,7 +425,7 @@ public sealed class HuntEngine
                             $"URHomeProxy-Pro · {req.CountryCode}", 1, proNativeResidentialLock: true, ct);
                         _unconfirmedByAccount[proAcc.Id] = created.ClientId;
 
-                        var locked = await EvaluateAndConfirmAsync(proAcc, created, null, req, 1, ct);
+                        var locked = await EvaluateAndConfirmAsync(proAcc, created, null, req, 1, Math.Max(1, req.MaxAttempts), ct);
                         if (locked is not null)
                         {
                             await FinalizeSuccessAsync(locked, req);
@@ -428,124 +459,241 @@ public sealed class HuntEngine
                     new { total = pool.TotalRaw, filtered = pool.TotalKept });
             }
 
-            // Step 4: Single or Multi-Account Parallel Hunt Loop
-            using var winnerCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            // Step 4: Single or Multi-Account Parallel Hunt Loop with Batch Checkpoints
+            var batchSize = Math.Max(1, req.MaxAttempts);
+            var currentLimit = batchSize;
+            var unlimited = string.Equals(req.OnBatchExhausted, "auto", StringComparison.OrdinalIgnoreCase);
+            var stopOnLimit = string.Equals(req.OnBatchExhausted, "stop", StringComparison.OrdinalIgnoreCase);
             var attemptsUsed = 0;
+            var attemptLock = new object();
             LockedResidentialResult? winner = null;
             var winnerLock = new object();
 
-            async Task RunWorkerAsync(AccountPoolItem acc)
+            int? TryClaimAttempt()
             {
-                var wct = winnerCts.Token;
-                while (!wct.IsCancellationRequested)
+                lock (attemptLock)
                 {
-                    var attempt = Interlocked.Increment(ref attemptsUsed);
-                    if (attempt > req.MaxAttempts) break;
+                    if (attemptsUsed >= currentLimit) return null;
+                    attemptsUsed++;
+                    return attemptsUsed;
+                }
+            }
 
-                    ProviderCandidate? cand = null;
-                    if (activeMode == "fixed")
+            bool HasReachedLimit()
+            {
+                lock (attemptLock) return attemptsUsed >= currentLimit;
+            }
+
+            while (!ct.IsCancellationRequested && winner is null)
+            {
+                using var winnerCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                var poolEmptyInBatch = 0;
+
+                async Task RunWorkerAsync(AccountPoolItem acc)
+                {
+                    var wct = winnerCts.Token;
+                    while (!wct.IsCancellationRequested)
                     {
-                        cand = await pool.DequeueNextAsync(wct);
-                        lock (_stateLock)
+                        if (HasReachedLimit()) break;
+
+                        ProviderCandidate? cand = null;
+                        if (activeMode == "fixed")
                         {
-                            if (pool.TotalKept > Stats.CandidatesTotal)
-                                Stats = Stats with { CandidatesTotal = pool.TotalKept };
-                        }
-                    }
-
-                    var useProviderId = activeMode == "fixed" ? cand?.ClientId : null;
-                    var accTag = readyAccounts.Count > 1 ? $"[{acc.Name}] " : "";
-                    var candLabel = useProviderId is not null
-                        ? $"节点 {useProviderId[..Math.Min(8, useProviderId.Length)]} ({cand?.City ?? cand?.Region ?? req.CountryCode})"
-                        : $"随机单出口 ({req.CountryCode})";
-
-                    lock (_stateLock) Stats = Stats with { Attempts = Math.Max(Stats.Attempts, attempt) };
-                    Emit("attempt_started", "info", $"{accTag}[{attempt}/{req.MaxAttempts}] 正在创建代理 · {candLabel}",
-                        new { attempt, max = req.MaxAttempts, provider_id = useProviderId, account = acc.Name, stats = Stats });
-
-                    try
-                    {
-                        await WaitPacingAsync(acc.Id, acc.PlanPro, wct);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        break;
-                    }
-
-                    ProxyEndpoint created;
-                    try
-                    {
-                        created = await CreateProxyWithCooldownAsync(
-                            acc.Token, acc.Id, req.CountryLocationId, useProviderId,
-                            $"URHomeProxy · {req.CountryCode}", attempt, false, wct);
-                        _unconfirmedByAccount[acc.Id] = created.ClientId;
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        break;
-                    }
-                    catch (URNetworkApiException ex) when (ex.Kind == "auth")
-                    {
-                        Emit("warn", "error", $"{accTag}账号凭证失效：{ex.Message}，停止该协程");
-                        return;
-                    }
-                    catch (URNetworkApiException ex)
-                    {
-                        Emit("warn", "warn", $"{accTag}创建代理失败（{ex.Message}），继续下一个…");
-                        continue;
-                    }
-
-                    try
-                    {
-                        var locked = await EvaluateAndConfirmAsync(acc, created, useProviderId, req, attempt, wct);
-                        if (locked is not null)
-                        {
-                            var won = false;
-                            lock (winnerLock)
+                            cand = await pool.DequeueNextAsync(wct);
+                            if (cand is null)
                             {
-                                if (winner is null)
-                                {
-                                    winner = locked;
-                                    won = true;
-                                }
+                                Interlocked.Exchange(ref poolEmptyInBatch, 1);
+                                break;
                             }
-                            if (won)
+                            lock (_stateLock)
                             {
+                                if (pool.TotalKept > Stats.CandidatesTotal)
+                                    Stats = Stats with { CandidatesTotal = pool.TotalKept };
+                            }
+                        }
+
+                        var attemptOpt = TryClaimAttempt();
+                        if (!attemptOpt.HasValue) break;
+                        var attempt = attemptOpt.Value;
+
+                        var useProviderId = activeMode == "fixed" ? cand?.ClientId : null;
+                        var accTag = readyAccounts.Count > 1 ? $"[{acc.Name}] " : "";
+                        var candLabel = useProviderId is not null
+                            ? $"节点 {useProviderId[..Math.Min(8, useProviderId.Length)]} ({cand?.City ?? cand?.Region ?? req.CountryCode})"
+                            : $"随机单出口 ({req.CountryCode})";
+
+                        lock (_stateLock) Stats = Stats with { Attempts = Math.Max(Stats.Attempts, attempt) };
+                        Emit("attempt_started", "info", $"{accTag}[{attempt}/{currentLimit}] 正在创建代理 · {candLabel}",
+                            new { attempt, max = currentLimit, provider_id = useProviderId, account = acc.Name, stats = Stats });
+
+                        try
+                        {
+                            await WaitPacingAsync(acc.Id, acc.PlanPro, wct);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            break;
+                        }
+
+                        ProxyEndpoint created;
+                        try
+                        {
+                            created = await CreateProxyWithCooldownAsync(
+                                acc.Token, acc.Id, req.CountryLocationId, useProviderId,
+                                $"URHomeProxy · {req.CountryCode}", attempt, false, wct);
+                            _unconfirmedByAccount[acc.Id] = created.ClientId;
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            break;
+                        }
+                        catch (URNetworkApiException ex) when (ex.Kind == "auth")
+                        {
+                            Emit("warn", "error", $"{accTag}账号凭证失效：{ex.Message}，停止该协程");
+                            return;
+                        }
+                        catch (URNetworkApiException ex)
+                        {
+                            Emit("warn", "warn", $"{accTag}创建代理失败（{ex.Message}），继续下一个…");
+                            continue;
+                        }
+
+                        try
+                        {
+                            var locked = await EvaluateAndConfirmAsync(acc, created, useProviderId, req, attempt, currentLimit, wct);
+                            if (locked is not null)
+                            {
+                                var won = false;
+                                lock (winnerLock)
+                                {
+                                    if (winner is null)
+                                    {
+                                        winner = locked;
+                                        won = true;
+                                    }
+                                }
+                                if (won)
+                                {
+                                    _unconfirmedByAccount.TryRemove(acc.Id, out _);
+                                    winnerCts.Cancel();
+                                    return;
+                                }
+                                await SafeRemoveProxyAsync(acc.Token, created.ClientId);
                                 _unconfirmedByAccount.TryRemove(acc.Id, out _);
-                                winnerCts.Cancel();
                                 return;
                             }
-                            // Another worker won milliseconds earlier — clean up our slot
+                        }
+                        catch (OperationCanceledException)
+                        {
                             await SafeRemoveProxyAsync(acc.Token, created.ClientId);
                             _unconfirmedByAccount.TryRemove(acc.Id, out _);
                             return;
                         }
-                    }
-                    catch (OperationCanceledException)
-                    {
+
                         await SafeRemoveProxyAsync(acc.Token, created.ClientId);
                         _unconfirmedByAccount.TryRemove(acc.Id, out _);
-                        return;
                     }
-
-                    await SafeRemoveProxyAsync(acc.Token, created.ClientId);
-                    _unconfirmedByAccount.TryRemove(acc.Id, out _);
                 }
-            }
 
-            await Task.WhenAll(readyAccounts.Select(RunWorkerAsync));
+                await Task.WhenAll(readyAccounts.Select(RunWorkerAsync));
 
-            if (winner is not null)
-            {
-                await FinalizeSuccessAsync(winner, req);
-                return;
-            }
+                if (winner is not null)
+                {
+                    await FinalizeSuccessAsync(winner, req);
+                    return;
+                }
 
-            if (!ct.IsCancellationRequested)
-            {
-                Emit("hunt_exhausted", "warn",
-                    $"已尝试 {Stats.Attempts} 次仍未命中满足条件的家宽（已扫描候选 {pool.TotalRaw} 个），可切换目标州/城市或放宽风险分/测速门槛",
-                    new { stats = Stats });
+                if (ct.IsCancellationRequested)
+                    break;
+
+                if (activeMode == "fixed" && (pool.IsExhausted || poolEmptyInBatch == 1))
+                {
+                    Emit("hunt_exhausted", "warn",
+                        $"该地区在线候选节点已全部扫描完毕（共尝试 {Stats.Attempts} 次，扫描候选 {pool.TotalRaw} 个），未命中满足条件的家宽",
+                        new { stats = Stats });
+                    return;
+                }
+
+                if (unlimited)
+                {
+                    currentLimit += batchSize;
+                    Emit("hunt_continued", "info",
+                        $"已尝试 {attemptsUsed} 次暂未命中，无限续航模式自动继续第 {attemptsUsed + 1} ~ {currentLimit} 轮…",
+                        new { attempts = attemptsUsed, current_limit = currentLimit });
+                    continue;
+                }
+
+                if (stopOnLimit)
+                {
+                    Emit("hunt_exhausted", "warn",
+                        $"已尝试 {Stats.Attempts} 次仍未命中满足条件的家宽（已扫描候选 {pool.TotalRaw} 个），可切换目标州/城市或放宽风险分/测速门槛",
+                        new { stats = Stats });
+                    return;
+                }
+
+                // Batch Checkpoint: Ask user whether to continue
+                var cp = BuildCheckpointInfo(attemptsUsed, currentLimit, batchSize, pool, req);
+                var tcs = new TaskCompletionSource<ContinueDecision>(TaskCreationOptions.RunContinuationsAsynchronously);
+                lock (_stateLock)
+                {
+                    AwaitingContinue = true;
+                    PendingCheckpoint = cp;
+                    _continueTcs = tcs;
+                }
+
+                Emit("hunt_checkpoint", "warn",
+                    $"⏸ 已尝试 {attemptsUsed} 轮仍未命中家宽（{cp.Summary}），已暂停保留候选池，等待你决定是否继续…",
+                    cp);
+
+                if (OnNotifyAsync is not null)
+                {
+                    var notifyTitle = $"URHomeProxy 暂停等待确认（{req.CountryName}）";
+                    var notifyBody = $"已尝试 {attemptsUsed} 轮未出家宽，已扫描 {pool.TotalRaw} 个节点。\n{cp.Summary}\n请回到控制台选择继续或停止。";
+                    _ = Task.Run(async () =>
+                    {
+                        try { await OnNotifyAsync("checkpoint", notifyTitle, notifyBody); } catch { }
+                    });
+                }
+
+                ContinueDecision decision;
+                using (ct.Register(() => tcs.TrySetResult(new ContinueDecision(false))))
+                {
+                    decision = await tcs.Task;
+                }
+
+                lock (_stateLock)
+                {
+                    AwaitingContinue = false;
+                    PendingCheckpoint = null;
+                    _continueTcs = null;
+                }
+
+                if (!decision.Continue || ct.IsCancellationRequested)
+                {
+                    Emit("hunt_exhausted", "warn",
+                        $"已在第 {attemptsUsed} 轮后停止优选（已扫描候选 {pool.TotalRaw} 个）",
+                        new { stats = Stats });
+                    return;
+                }
+
+                if (decision.RelaxCriteria)
+                {
+                    var relaxedNotes = ApplySmartRelax(req);
+                    if (relaxedNotes.Count > 0)
+                        Emit("info", "info", $"✨ 已自动放宽条件：{string.Join("，", relaxedNotes)}");
+                }
+
+                if (decision.Unlimited)
+                {
+                    unlimited = true;
+                    Emit("info", "info", "♾ 已切换为无限续航模式，将持续筛选直到命中家宽或候选池耗尽");
+                }
+
+                var extra = decision.ExtraRounds > 0 ? decision.ExtraRounds : batchSize;
+                currentLimit += extra;
+                Emit("hunt_continued", "info",
+                    $"▶ 继续第 {attemptsUsed + 1} ~ {currentLimit} 轮优选（保留现有候选池，已扫描 {pool.TotalRaw} 个）…",
+                    new { attempts = attemptsUsed, current_limit = currentLimit, unlimited, relaxed = decision.RelaxCriteria });
             }
         }
         catch (OperationCanceledException)
@@ -567,6 +715,9 @@ public sealed class HuntEngine
             lock (_stateLock)
             {
                 IsRunning = false;
+                AwaitingContinue = false;
+                PendingCheckpoint = null;
+                _continueTcs = null;
                 EndedAt = DateTimeOffset.UtcNow;
             }
             Emit("state", "info", "优选任务结束", new { running = false, stats = Stats });
@@ -579,6 +730,7 @@ public sealed class HuntEngine
         string? useProviderId,
         HuntRequest req,
         int attempt,
+        int currentLimit,
         CancellationToken ct)
     {
         if (req.WarmupSeconds > 0)
@@ -675,7 +827,7 @@ public sealed class HuntEngine
         }
 
         Emit("attempt_rejected", "warn",
-            $"[{acc.Name}] [{attempt}/{req.MaxAttempts}] 已淘汰并释放：{eval.Reason}",
+            $"[{acc.Name}] [{attempt}/{currentLimit}] 已淘汰并释放：{eval.Reason}",
             new { attempt, verdict = eval.Verdict, reason = eval.Reason, ip = eval.ExitIp, stats = Stats });
         return null;
     }
@@ -692,6 +844,16 @@ public sealed class HuntEngine
         Emit("hunt_succeeded", "ok",
             $"🎉 成功锁定{locked.CountryName}家宽：{locked.Ip} · {locked.Isp ?? "住宅宽带"} · {locked.PurityTier} ({locked.PurityScore}/100) · {locked.LatencyMs:F0}ms{spdTag}",
             locked);
+
+        if (OnNotifyAsync is not null)
+        {
+            var title = $"✅ 已锁定{locked.CountryName}家宽：{locked.Ip}";
+            var body = $"{locked.Isp ?? "住宅宽带"} · {locked.PurityTier} ({locked.PurityScore}/100)\n延迟 {locked.LatencyMs:F0}ms{spdTag}";
+            _ = Task.Run(async () =>
+            {
+                try { await OnNotifyAsync("lock", title, body); } catch { }
+            });
+        }
 
         if (OnLockedAsync is not null)
         {
@@ -741,6 +903,79 @@ public sealed class HuntEngine
         }
     }
 
+    private HuntCheckpointInfo BuildCheckpointInfo(
+        int attemptsUsed,
+        int currentLimit,
+        int batchSize,
+        StreamingCandidatePool pool,
+        HuntRequest req)
+    {
+        Dictionary<string, int> byVerdict;
+        lock (_stateLock) byVerdict = new Dictionary<string, int>(Stats.ByVerdict);
+
+        var verdictNames = new (string Key, string Label)[]
+        {
+            ("datacenter", "机房"),
+            ("high_risk", "高风险"),
+            ("dead", "死节点"),
+            ("unstable", "漂移/超速"),
+            ("country_mismatch", "国家不符"),
+            ("isp_mismatch", "运营商不符"),
+            ("blacklist", "黑名单"),
+            ("detector_failed", "检测受限"),
+        };
+        var parts = verdictNames
+            .Select(v => (v.Label, Count: byVerdict.GetValueOrDefault(v.Key, 0)))
+            .Where(x => x.Count > 0)
+            .Select(x => $"{x.Label} {x.Count}")
+            .ToList();
+        var summary = parts.Count > 0 ? string.Join(" / ", parts) : "暂无淘汰明细";
+
+        var relaxHints = new List<string>();
+        if (req.FraudMax < 60) relaxHints.Add($"风险上限 {req.FraudMax}→{Math.Min(60, req.FraudMax + 15)}");
+        if (req.RequireNative) relaxHints.Add("取消强制原生");
+        if (req.MinSpeedKbps > 0) relaxHints.Add("取消最低测速");
+        if (req.LatencyMaxMs > 0 && req.LatencyMaxMs < 5000) relaxHints.Add($"延迟上限 {req.LatencyMaxMs}→5000ms");
+
+        return new HuntCheckpointInfo(
+            attemptsUsed,
+            currentLimit,
+            batchSize,
+            pool.TotalRaw,
+            pool.RemainingCount,
+            byVerdict,
+            summary,
+            relaxHints.Count > 0,
+            relaxHints.Count > 0 ? string.Join("，", relaxHints) : null);
+    }
+
+    private static List<string> ApplySmartRelax(HuntRequest req)
+    {
+        var notes = new List<string>();
+        if (req.FraudMax < 60)
+        {
+            var next = Math.Min(60, req.FraudMax + 15);
+            notes.Add($"风险分 {req.FraudMax}→{next}");
+            req.FraudMax = next;
+        }
+        if (req.RequireNative)
+        {
+            notes.Add("允许广播 IP");
+            req.RequireNative = false;
+        }
+        if (req.MinSpeedKbps > 0)
+        {
+            notes.Add("取消最低下载速率门槛");
+            req.MinSpeedKbps = 0;
+        }
+        if (req.LatencyMaxMs > 0 && req.LatencyMaxMs < 5000)
+        {
+            notes.Add($"延迟上限 {req.LatencyMaxMs}→5000ms");
+            req.LatencyMaxMs = 5000;
+        }
+        return notes;
+    }
+
     private async Task SafeRemoveProxyAsync(string token, string clientId)
     {
         try { await _urClient.RemoveClientAsync(token, clientId); }
@@ -762,6 +997,8 @@ public sealed class HuntEngine
 
         public int TotalRaw { get; private set; }
         public int TotalKept { get; private set; }
+        public int RemainingCount => _queue.Count;
+        public bool IsExhausted => _exhausted && _queue.Count == 0;
 
         public async Task<int> FetchMorePagesAsync(int initialPages, CancellationToken ct)
         {

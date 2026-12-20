@@ -1,6 +1,27 @@
-# URHomeProxy · 全平台自动家宽优选与锁定代理（v1.1.1）
+# URHomeProxy · 全平台自动家宽优选与锁定代理（v1.2.0）
 
 综合参考并融合了 [Muse-UR](https://github.com/a3974892-cmd/Muse-UR)、[urnetwork-desktop](https://github.com/kimlonger/urnetwork-desktop)、[urnetwork-reroll](https://github.com/giovannizhu/urnetwork-reroll) 与社区最新实践（`urnetwork/server` 最新官方协议、`ur-proxy-switcher`、`free-home-line`），打造面向 **Windows 电脑** 与 **iPhone / iPad (iOS 原生 SwiftUI + VPN)** 的一站式**自动家宽筛选、单出口防漂移锁定、多账号并发与防泄漏系统级代理**工具。
+
+---
+
+## v1.2.0 新功能亮点
+
+1. **满 25 轮未命中可选择是否继续（Windows & iOS 双端同步）**
+   - 新增三种满轮策略：**满轮询问（推荐）**、**无限续航直到出节点**、**到达上限直接停止**，并提供 `15 / 25 / 50 / 100` 快捷批次选择。
+   - 到达上限时自动暂停并**完整保留当前 `StreamingCandidatePool` 候选池**，展示已扫描数与淘汰原因分布（机房/高风险/死节点/漂移/国家不符/运营商不符/黑名单），支持：
+     - **继续 +25 轮 / +50 轮**
+     - **智能放宽条件继续**（自动调整风险上限、取消强制原生、取消最低测速、放宽延迟）
+     - **切换无限续航直到命中**
+     - **停止优选**
+   - Windows 端满轮暂停时自动弹窗 + 柔和提示音；后台自动自愈（Auto-Heal）强制使用 `stop` 策略，绝不阻塞等待人工点击。
+2. **AI 与流媒体解锁一键检测（参考 `RegionRestrictionCheck` / `MediaUnlockTest`）**
+   - 通过已锁定的家宽代理并发检测 **ChatGPT、Claude、Netflix（区分完整解锁与仅自制剧）、TikTok、YouTube Premium、Cloudflare Trace**，支持勾选「锁定后自动检测」。
+3. **关键业务省流分流模式（`focused`）**
+   - 除「智能分流」「全局家宽」外新增**关键业务分流**：仅将 AI / 社媒 / 跨境电商 / 支付（ChatGPT、Claude、Gemini、TikTok、Instagram、X、Netflix、PayPal、Stripe、Amazon 等）及自定义域名走家宽出口，其余流量全部直连，极大节省 URnetwork 免费流量。
+4. **多平台 Webhook 推送通知 + 节点池批量测活**
+   - 自动识别 **Telegram / Discord / Bark / 钉钉 / 飞书 / 企业微信 / 通用 JSON** Webhook，支持「锁定家宽」「满轮暂停询问」「防泄漏熔断/漂移告警」三档开关与一键测试推送。
+   - 多国节点池新增**一键批量测活**（并发检测每个节点当前出口是否在线或漂移，显示延迟）。
+5. **测试覆盖**：新增满轮暂停/放宽续筛、取消退出、无限续航、解锁检测、Webhook 多平台格式与 `focused` 分流测试，Windows 自动化测试扩展至 **25 项全部通过**。
 
 ---
 
@@ -55,7 +76,7 @@
 │       ├── URHomeProxy-iOS-XcodeProject.zip   # 方案 B：完整原生 SwiftUI + VPN 工程压缩包
 │       ├── build-ios-ipa.sh                   # macOS 一键编译打包未签名 .ipa 脚本
 │       └── iOS构建与安装说明.md                # 云构建 .ipa 与真机安装指南
-├── windows/                                   # .NET 10 Windows 源码与 17 项自动化测试
+├── windows/                                   # .NET 10 Windows 源码与 25 项自动化测试
 ├── ios/URHomeProxy/                           # Swift 5.9 / SwiftUI / NEPacketTunnelProvider 源码
 └── .github/workflows/
     ├── build-windows.yml                      # Windows 自动测试与发布工作流

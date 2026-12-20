@@ -156,6 +156,69 @@ public enum QualityPreset: String, CaseIterable, Identifiable, Sendable {
     public var id: String { rawValue }
 }
 
+public enum BatchExhaustedPolicy: String, CaseIterable, Identifiable, Codable, Sendable {
+    case ask = "ask"
+    case auto = "auto"
+    case stop = "stop"
+
+    public var id: String { rawValue }
+    public var title: String {
+        switch self {
+        case .ask: return "满轮询问"
+        case .auto: return "无限续航"
+        case .stop: return "到限停止"
+        }
+    }
+}
+
+public struct HuntCheckpointInfo: Sendable {
+    public let attempts: Int
+    public let currentLimit: Int
+    public let batchSize: Int
+    public let totalScanned: Int
+    public let remainingCount: Int
+    public let summary: String
+    public let canRelax: Bool
+    public let relaxDescription: String?
+
+    public init(
+        attempts: Int,
+        currentLimit: Int,
+        batchSize: Int,
+        totalScanned: Int,
+        remainingCount: Int,
+        summary: String,
+        canRelax: Bool,
+        relaxDescription: String?
+    ) {
+        self.attempts = attempts
+        self.currentLimit = currentLimit
+        self.batchSize = batchSize
+        self.totalScanned = totalScanned
+        self.remainingCount = remainingCount
+        self.summary = summary
+        self.canRelax = canRelax
+        self.relaxDescription = relaxDescription
+    }
+}
+
+public struct UnlockCheckItem: Identifiable, Codable, Hashable, Sendable {
+    public var id: String { service }
+    public let service: String
+    public let status: String // "unlocked" | "originals_only" | "blocked" | "unknown"
+    public let region: String?
+    public let summary: String
+    public let latencyMs: Double
+
+    public init(service: String, status: String, region: String?, summary: String, latencyMs: Double) {
+        self.service = service
+        self.status = status
+        self.region = region
+        self.summary = summary
+        self.latencyMs = latencyMs
+    }
+}
+
 public struct HuntConfig: Codable, Sendable {
     public var countryLocationId: String
     public var countryCode: String
@@ -176,6 +239,7 @@ public struct HuntConfig: Codable, Sendable {
     public var proxyCheckApiKey: String?
     public var minSpeedKbps: Int
     public var proNativeLock: Bool
+    public var onBatchExhausted: String
 
     public init(
         countryLocationId: String,
@@ -196,7 +260,8 @@ public struct HuntConfig: Codable, Sendable {
         preferredIsp: String?,
         proxyCheckApiKey: String?,
         minSpeedKbps: Int = 0,
-        proNativeLock: Bool = false
+        proNativeLock: Bool = false,
+        onBatchExhausted: String = "ask"
     ) {
         self.countryLocationId = countryLocationId
         self.countryCode = countryCode
@@ -217,6 +282,7 @@ public struct HuntConfig: Codable, Sendable {
         self.proxyCheckApiKey = proxyCheckApiKey
         self.minSpeedKbps = minSpeedKbps
         self.proNativeLock = proNativeLock
+        self.onBatchExhausted = onBatchExhausted
     }
 
     public static func standard(country: CountryOption) -> HuntConfig {
@@ -283,6 +349,7 @@ public struct LockedResidentialResult: Identifiable, Codable, Hashable, Sendable
     public let singleExitProbes: String
     public let diagnostics: ExitDiagnostics
     public let proxy: ProxyEndpoint
+    public let unlocks: [UnlockCheckItem]?
 
     public init(
         lockedAt: Date,
@@ -301,7 +368,8 @@ public struct LockedResidentialResult: Identifiable, Codable, Hashable, Sendable
         isNative: Bool?,
         singleExitProbes: String,
         diagnostics: ExitDiagnostics,
-        proxy: ProxyEndpoint
+        proxy: ProxyEndpoint,
+        unlocks: [UnlockCheckItem]? = nil
     ) {
         self.lockedAt = lockedAt
         self.ip = ip
@@ -320,6 +388,7 @@ public struct LockedResidentialResult: Identifiable, Codable, Hashable, Sendable
         self.singleExitProbes = singleExitProbes
         self.diagnostics = diagnostics
         self.proxy = proxy
+        self.unlocks = unlocks
     }
 
     public static func computePurityTier(score: Int, isResidential: Bool) -> String {

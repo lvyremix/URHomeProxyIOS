@@ -28,6 +28,8 @@ public final class AppViewModel: ObservableObject {
     @Published public var latencyMaxMs = 3500
     @Published public var minSpeedKbps = 0
     @Published public var maxAttempts = 25
+    @Published public var onBatchExhausted: BatchExhaustedPolicy = .ask
+    @Published public var autoUnlockCheck = false
     @Published public var confirmWaitSec = 12
     @Published public var fixedProviderMode = true
     @Published public var proNativeLockMode = false
@@ -41,8 +43,13 @@ public final class AppViewModel: ObservableObject {
     @Published public var isHunting = false
     @Published public var isInspecting = false
     @Published public var isSpeedTesting = false
+    @Published public var isCheckingUnlocks = false
+    @Published public var isCheckingPoolHealth = false
     @Published public var attempts = 0
     @Published public var rejected = 0
+    @Published public var verdictCounts: [String: Int] = [:]
+    @Published public var pendingCheckpoint: HuntCheckpointInfo?
+    @Published public var poolHealth: [String: String] = [:]
     @Published public var candidatesTotal = 0
     @Published public var cachedBadCount = 0
     @Published public var driftStatusText = "未检测"
@@ -54,9 +61,18 @@ public final class AppViewModel: ObservableObject {
 
     public let vpn = VPNManager()
 
+    private struct ContinueDecision: Sendable {
+        let shouldContinue: Bool
+        let extraRounds: Int
+        let unlimited: Bool
+        let relaxCriteria: Bool
+        static let stop = ContinueDecision(shouldContinue: false, extraRounds: 0, unlimited: false, relaxCriteria: false)
+    }
+
     private let client = URNetworkClient()
     private let screener = ResidentialScreener()
     private var huntTask: Task<Void, Never>?
+    private var continueContinuation: CheckedContinuation<ContinueDecision, Never>?
     private var lastCreateByAccount: [String: Date] = [:]
     private var unconfirmedByAccount: [String: String] = [:]
     private var providerCache: [String: CachedProviderRecord] = [:]
@@ -507,7 +523,8 @@ public final class AppViewModel: ObservableObject {
                 isp: locked.isp, asn: locked.asn, latencyMs: locked.latencyMs,
                 purityScore: locked.purityScore, purityTier: locked.purityTier,
                 speedKbps: kbps, isResidential: locked.isResidential, isNative: locked.isNative,
-                singleExitProbes: locked.singleExitProbes, diagnostics: locked.diagnostics, proxy: locked.proxy
+                singleExitProbes: locked.singleExitProbes, diagnostics: locked.diagnostics,
+                proxy: locked.proxy, unlocks: locked.unlocks
             )
             applyLockedResult(updated, locationId: "")
             let mbps = (kbps * 8.0) / 1000.0
@@ -515,6 +532,52 @@ public final class AppViewModel: ObservableObject {
         } else {
             appendLog("warn", "测速超时或节点暂时无响应")
         }
+    }
+
+    public func runUnlockCheck() async {
+        guard let locked = lockedResult else { return }
+        isCheckingUnlocks = true
+        defer { isCheckingUnlocks = false }
+        appendLog("info", "🎬 正在检测 \(locked.ip) 的 AI 与流媒体解锁状态…")
+        let items = await screener.checkUnlocks(proxy: locked.proxy)
+        let updated = LockedResidentialResult(
+            lockedAt: locked.lockedAt, ip: locked.ip, countryCode: locked.countryCode,
+            countryName: locked.countryName, region: locked.region, city: locked.city,
+            isp: locked.isp, asn: locked.asn, latencyMs: locked.latencyMs,
+            purityScore: locked.purityScore, purityTier: locked.purityTier,
+            speedKbps: locked.speedKbps, isResidential: locked.isResidential, isNative: locked.isNative,
+            singleExitProbes: locked.singleExitProbes, diagnostics: locked.diagnostics,
+            proxy: locked.proxy, unlocks: items
+        )
+        applyLockedResult(updated, locationId: "")
+        let summary = items.map { item -> String in
+            let icon: String
+            switch item.status {
+            case "unlocked": icon = "✓"
+            case "originals_only": icon = "◐"
+            case "blocked": icon = "✕"
+            default: icon = "?"
+            }
+            return "\(item.service):\(icon)"
+        }.joined(separator: " · ")
+        appendLog("ok", "🎬 解锁检测完成：\(summary)")
+    }
+
+    public func checkPoolHealth() async {
+        guard !lockedPool.isEmpty else { return }
+        isCheckingPoolHealth = true
+        defer { isCheckingPoolHealth = false }
+        var map: [String: String] = [:]
+        for node in lockedPool {
+            if let obs = await screener.quickExitIp(proxy: node.proxy) {
+                map[node.id] = obs == node.ip ? "ok" : "drifted"
+            } else {
+                map[node.id] = "offline"
+            }
+        }
+        poolHealth = map
+        let okCount = map.values.filter { $0 == "ok" }.count
+        appendLog("info", "🩺 节点池测活完成：\(okCount)/\(lockedPool.count) 在线")
     }
 
     public func verifyLockedIpDrift() async {
@@ -533,7 +596,7 @@ public final class AppViewModel: ObservableObject {
                     appendLog("error", "防泄漏保护已自动断开 VPN 隧道！")
                 }
                 if autoHealEnabled && !isHunting {
-                    startHunt()
+                    startHunt(onBatchExhaustedOverride: "stop")
                 }
             }
         } else {
@@ -552,7 +615,25 @@ public final class AppViewModel: ObservableObject {
         if isHunting { stopHunt() } else { startHunt() }
     }
 
+    public func decideContinue(shouldContinue: Bool, extraRounds: Int = 25, unlimited: Bool = false, relaxCriteria: Bool = false) {
+        let cont = continueContinuation
+        continueContinuation = nil
+        pendingCheckpoint = nil
+        cont?.resume(returning: ContinueDecision(
+            shouldContinue: shouldContinue,
+            extraRounds: extraRounds,
+            unlimited: unlimited,
+            relaxCriteria: relaxCriteria
+        ))
+    }
+
     public func stopHunt() {
+        if let cont = continueContinuation {
+            continueContinuation = nil
+            pendingCheckpoint = nil
+            cont.resume(returning: .stop)
+        }
+        pendingCheckpoint = nil
         huntTask?.cancel()
         huntTask = nil
         isHunting = false
@@ -566,7 +647,7 @@ public final class AppViewModel: ObservableObject {
         appendLog("warn", "已停止优选")
     }
 
-    public func startHunt() {
+    public func startHunt(onBatchExhaustedOverride: String? = nil) {
         guard !accounts.isEmpty else {
             alertMessage = "请先连接 URnetwork 账号或一键生成免费小号"
             return
@@ -587,10 +668,13 @@ public final class AppViewModel: ObservableObject {
         cfg.skipCached = skipCached
         cfg.preferredIsp = selectedIsp.isEmpty ? nil : selectedIsp
         cfg.proNativeLock = proNativeLockMode
+        cfg.onBatchExhausted = onBatchExhaustedOverride ?? onBatchExhausted.rawValue
 
         isHunting = true
         attempts = 0
         rejected = 0
+        verdictCounts = [:]
+        pendingCheckpoint = nil
         candidatesTotal = 0
 
         let poolAccounts: [AccountProfile]
@@ -680,10 +764,61 @@ public final class AppViewModel: ObservableObject {
         return (sorted, exhausted)
     }
 
-    private func runHuntLoop(accounts poolAccounts: [AccountProfile], country: CountryOption, cfg: HuntConfig) async {
-        defer { isHunting = false }
+    private func buildCheckpointInfo(attemptsUsed: Int, currentLimit: Int, batchSize: Int, totalScanned: Int, remainingCount: Int, cfg: HuntConfig) -> HuntCheckpointInfo {
+        let labels: [(String, String)] = [
+            ("datacenter", "机房"),
+            ("high_risk", "高风险"),
+            ("dead", "死节点"),
+            ("unstable", "漂移/超速"),
+            ("country_mismatch", "国家不符"),
+            ("isp_mismatch", "运营商不符"),
+            ("blacklist", "黑名单"),
+            ("detector_failed", "检测受限")
+        ]
+        let parts = labels.compactMap { key, label -> String? in
+            let c = verdictCounts[key, default: 0]
+            return c > 0 ? "\(label) \(c)" : nil
+        }
+        let summary = parts.isEmpty ? "暂无淘汰明细" : parts.joined(separator: " / ")
+
+        var relaxHints: [String] = []
+        if cfg.fraudMax < 60 { relaxHints.append("风险上限 \(cfg.fraudMax)→\(min(60, cfg.fraudMax + 15))") }
+        if cfg.requireNative { relaxHints.append("允许广播 IP") }
+        if cfg.minSpeedKbps > 0 { relaxHints.append("取消最低测速") }
+        if cfg.latencyMaxMs > 0 && cfg.latencyMaxMs < 5000 { relaxHints.append("延迟上限 \(cfg.latencyMaxMs)→5000ms") }
+
+        return HuntCheckpointInfo(
+            attempts: attemptsUsed,
+            currentLimit: currentLimit,
+            batchSize: batchSize,
+            totalScanned: totalScanned,
+            remainingCount: remainingCount,
+            summary: summary,
+            canRelax: !relaxHints.isEmpty,
+            relaxDescription: relaxHints.isEmpty ? nil : relaxHints.joined(separator: "，")
+        )
+    }
+
+    private func waitForContinueDecision(_ info: HuntCheckpointInfo) async -> ContinueDecision {
+        pendingCheckpoint = info
+        appendLog("warn", "⏸ 已尝试 \(info.attempts) 轮未命中（\(info.summary)），等待决定是否继续…")
+        return await withCheckedContinuation { cont in
+            self.continueContinuation = cont
+        }
+    }
+
+    private func runHuntLoop(accounts poolAccounts: [AccountProfile], country: CountryOption, cfg initialCfg: HuntConfig) async {
+        defer {
+            isHunting = false
+            pendingCheckpoint = nil
+            if let cont = continueContinuation {
+                continueContinuation = nil
+                cont.resume(returning: .stop)
+            }
+        }
+        var cfg = initialCfg
         guard let primary = poolAccounts.first else { return }
-        appendLog("info", "开始优选 \(country.flag) \(country.chineseName) · 账号池 \(poolAccounts.count) 号 · 最多 \(cfg.maxAttempts) 次")
+        appendLog("info", "开始优选 \(country.flag) \(country.chineseName) · 账号池 \(poolAccounts.count) 号 · 每批 \(cfg.maxAttempts) 次")
 
         var activeMode = cfg.mode
         do {
@@ -761,120 +896,194 @@ public final class AppViewModel: ObservableObject {
             var badBatch: [String: Int] = [:]
             var idx = 0
             var accIdx = 0
+            let batchSize = max(1, cfg.maxAttempts)
+            var currentLimit = batchSize
+            var attemptsUsed = 0
+            var unlimited = (cfg.onBatchExhausted == "auto")
+            let stopOnLimit = (cfg.onBatchExhausted == "stop")
 
-            for attempt in 1...cfg.maxAttempts {
-                if Task.isCancelled { return }
-                attempts = attempt
-
-                if activeMode == "fixed" && providers.count - idx < 5 && !exhausted && seen.count < 10000 {
-                    let more = await fetchAndSortBatch(token: ready[0].token, country: country, cfg: cfg, seen: &seen, maxPages: 3)
-                    providers.append(contentsOf: more.kept)
-                    exhausted = more.exhausted
-                    candidatesTotal = providers.count
-                    if !more.kept.isEmpty {
-                        appendLog("info", "候选将尽，自动向后流式翻页补充 \(more.kept.count) 个新节点")
+            while !Task.isCancelled {
+                var poolEmpty = false
+                while attemptsUsed < currentLimit && !Task.isCancelled {
+                    if activeMode == "fixed" && providers.count - idx < 5 && !exhausted && seen.count < 10000 {
+                        let more = await fetchAndSortBatch(token: ready[0].token, country: country, cfg: cfg, seen: &seen, maxPages: 3)
+                        providers.append(contentsOf: more.kept)
+                        exhausted = more.exhausted
+                        candidatesTotal = providers.count
+                        if !more.kept.isEmpty {
+                            appendLog("info", "候选将尽，自动向后流式翻页补充 \(more.kept.count) 个新节点")
+                        }
                     }
-                }
 
-                var candidate: ProviderCandidate?
-                while idx < providers.count {
-                    let p = providers[idx]; idx += 1
-                    if (badBatch[String(p.clientId.prefix(7))] ?? 0) >= 2 { continue }
-                    candidate = p
-                    break
-                }
-
-                let acc = ready[accIdx % ready.count]
-                accIdx += 1
-
-                let minGap: TimeInterval = acc.planPro ? 3.2 : 12.2
-                let last = lastCreateByAccount[acc.id] ?? .distantPast
-                let elapsed = Date().timeIntervalSince(last)
-                if elapsed < minGap && last != .distantPast {
-                    let wait = minGap - elapsed
-                    appendLog("info", String(format: "[%@] 遵循官方限流，等待 %.1f 秒…", acc.name, wait))
-                    try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
-                }
-
-                var created: ProxyEndpoint?
-                while created == nil && !Task.isCancelled {
-                    do {
-                        lastCreateByAccount[acc.id] = Date()
-                        created = try await client.createProxy(
-                            token: acc.token, locationId: country.locationId,
-                            providerClientId: activeMode == "fixed" ? candidate?.clientId : nil,
-                            description: "URHomeProxy-iOS · \(country.countryCode)"
-                        )
-                    } catch URNetworkError.rateLimited {
-                        appendLog("warn", "[\(acc.name)] 触发限流，冷却 65 秒后重试…")
-                        try await Task.sleep(nanoseconds: 65_000_000_000)
-                    } catch {
-                        appendLog("warn", "[\(acc.name)] 建代理失败：\(error.localizedDescription)")
+                    var candidate: ProviderCandidate?
+                    while idx < providers.count {
+                        let p = providers[idx]; idx += 1
+                        if (badBatch[String(p.clientId.prefix(7))] ?? 0) >= 2 { continue }
+                        candidate = p
                         break
                     }
-                }
-
-                guard let proxy = created else { continue }
-                unconfirmedByAccount[acc.id] = proxy.clientId
-
-                appendLog("info", "[\(acc.name)] [\(attempt)/\(cfg.maxAttempts)] 预热 \(cfg.warmupSeconds)s · \(proxy.proxyHost):\(proxy.httpProxyPort)")
-                try await Task.sleep(nanoseconds: UInt64(cfg.warmupSeconds) * 1_000_000_000)
-
-                let report = await screener.analyze(proxy: proxy, config: cfg) { stage in
-                    Task { @MainActor in
-                        let lvl = stage.status == "pass" ? "ok" : stage.status == "fail" ? "warn" : "info"
-                        self.appendLog(lvl, "  ├─ [\(stage.stage)] \(stage.summary)")
-                    }
-                }
-
-                if report.passed, let ip = report.ip {
-                    var stable = true
-                    if cfg.confirmWaitSeconds > 0 {
-                        appendLog("ok", "初审通过 \(ip)！等待 \(cfg.confirmWaitSeconds) 秒防漂移复测…")
-                        try await Task.sleep(nanoseconds: UInt64(cfg.confirmWaitSeconds) * 1_000_000_000)
-                        for _ in 1...3 {
-                            if await screener.quickExitIp(proxy: proxy) != ip { stable = false; break }
-                        }
+                    if activeMode == "fixed" && candidate == nil {
+                        poolEmpty = true
+                        break
                     }
 
-                    if stable {
-                        unconfirmedByAccount.removeValue(forKey: acc.id)
-                        recordCache(providerId: candidate?.clientId, countryCode: country.countryCode, verdict: "qualified", reason: "纯净度 \(report.purityScore)")
-                        let locked = LockedResidentialResult(
-                            lockedAt: Date(), ip: ip, countryCode: report.countryCode ?? country.countryCode,
-                            countryName: country.chineseName, region: report.region, city: report.city,
-                            isp: report.isp, asn: report.asn, latencyMs: report.latencyMs,
-                            purityScore: report.purityScore, speedKbps: report.speedKbps,
-                            isResidential: report.isResidential, isNative: report.isNative,
-                            singleExitProbes: report.singleExitProbes, diagnostics: report.diagnostics,
-                            proxy: ProxyEndpoint(
-                                clientId: proxy.clientId, proxyHost: proxy.proxyHost,
-                                httpProxyPort: proxy.httpProxyPort, httpsProxyPort: proxy.httpsProxyPort,
-                                authToken: proxy.authToken, httpsProxyUrl: proxy.httpsProxyUrl,
-                                httpProxyUrl: proxy.httpProxyUrl, description: proxy.description,
-                                providerClientId: candidate?.clientId
+                    attemptsUsed += 1
+                    let attempt = attemptsUsed
+                    attempts = attempt
+
+                    let acc = ready[accIdx % ready.count]
+                    accIdx += 1
+
+                    let minGap: TimeInterval = acc.planPro ? 3.2 : 12.2
+                    let last = lastCreateByAccount[acc.id] ?? .distantPast
+                    let elapsed = Date().timeIntervalSince(last)
+                    if elapsed < minGap && last != .distantPast {
+                        let wait = minGap - elapsed
+                        appendLog("info", String(format: "[%@] 遵循官方限流，等待 %.1f 秒…", acc.name, wait))
+                        try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                    }
+
+                    var created: ProxyEndpoint?
+                    while created == nil && !Task.isCancelled {
+                        do {
+                            lastCreateByAccount[acc.id] = Date()
+                            created = try await client.createProxy(
+                                token: acc.token, locationId: country.locationId,
+                                providerClientId: activeMode == "fixed" ? candidate?.clientId : nil,
+                                description: "URHomeProxy-iOS · \(country.countryCode)"
                             )
-                        )
-                        applyLockedResult(locked, locationId: country.locationId)
-                        appendLog("ok", "🎉 已锁定 \(country.chineseName) 家宽：\(ip)（\(locked.purityTier) \(report.purityScore)/100）")
-                        if autoConnectVpn {
-                            await vpn.connect(using: locked, globalMode: globalProxyMode)
+                        } catch URNetworkError.rateLimited {
+                            appendLog("warn", "[\(acc.name)] 触发限流，冷却 65 秒后重试…")
+                            try await Task.sleep(nanoseconds: 65_000_000_000)
+                        } catch {
+                            appendLog("warn", "[\(acc.name)] 建代理失败：\(error.localizedDescription)")
+                            break
                         }
-                        return
+                    }
+
+                    guard let proxy = created else { continue }
+                    unconfirmedByAccount[acc.id] = proxy.clientId
+
+                    appendLog("info", "[\(acc.name)] [\(attempt)/\(currentLimit)] 预热 \(cfg.warmupSeconds)s · \(proxy.proxyHost):\(proxy.httpProxyPort)")
+                    try await Task.sleep(nanoseconds: UInt64(cfg.warmupSeconds) * 1_000_000_000)
+
+                    let report = await screener.analyze(proxy: proxy, config: cfg) { stage in
+                        Task { @MainActor in
+                            let lvl = stage.status == "pass" ? "ok" : stage.status == "fail" ? "warn" : "info"
+                            self.appendLog(lvl, "  ├─ [\(stage.stage)] \(stage.summary)")
+                        }
+                    }
+
+                    if report.passed, let ip = report.ip {
+                        var stable = true
+                        if cfg.confirmWaitSeconds > 0 {
+                            appendLog("ok", "初审通过 \(ip)！等待 \(cfg.confirmWaitSeconds) 秒防漂移复测…")
+                            try await Task.sleep(nanoseconds: UInt64(cfg.confirmWaitSeconds) * 1_000_000_000)
+                            for _ in 1...3 {
+                                if await screener.quickExitIp(proxy: proxy) != ip { stable = false; break }
+                            }
+                        }
+
+                        if stable {
+                            unconfirmedByAccount.removeValue(forKey: acc.id)
+                            recordCache(providerId: candidate?.clientId, countryCode: country.countryCode, verdict: "qualified", reason: "纯净度 \(report.purityScore)")
+                            let locked = LockedResidentialResult(
+                                lockedAt: Date(), ip: ip, countryCode: report.countryCode ?? country.countryCode,
+                                countryName: country.chineseName, region: report.region, city: report.city,
+                                isp: report.isp, asn: report.asn, latencyMs: report.latencyMs,
+                                purityScore: report.purityScore, speedKbps: report.speedKbps,
+                                isResidential: report.isResidential, isNative: report.isNative,
+                                singleExitProbes: report.singleExitProbes, diagnostics: report.diagnostics,
+                                proxy: ProxyEndpoint(
+                                    clientId: proxy.clientId, proxyHost: proxy.proxyHost,
+                                    httpProxyPort: proxy.httpProxyPort, httpsProxyPort: proxy.httpsProxyPort,
+                                    authToken: proxy.authToken, httpsProxyUrl: proxy.httpsProxyUrl,
+                                    httpProxyUrl: proxy.httpProxyUrl, description: proxy.description,
+                                    providerClientId: candidate?.clientId
+                                )
+                            )
+                            applyLockedResult(locked, locationId: country.locationId)
+                            appendLog("ok", "🎉 已锁定 \(country.chineseName) 家宽：\(ip)（\(locked.purityTier) \(report.purityScore)/100）")
+                            if autoConnectVpn {
+                                await vpn.connect(using: locked, globalMode: globalProxyMode)
+                            }
+                            if autoUnlockCheck {
+                                Task { await self.runUnlockCheck() }
+                            }
+                            return
+                        }
+                    }
+
+                    try? await client.removeClient(token: acc.token, clientId: proxy.clientId)
+                    unconfirmedByAccount.removeValue(forKey: acc.id)
+                    recordCache(providerId: candidate?.clientId, countryCode: country.countryCode, verdict: report.verdict, reason: report.reason)
+                    if let cid = candidate?.clientId, ["datacenter", "blacklist", "high_risk", "dead"].contains(report.verdict) {
+                        badBatch[String(cid.prefix(7)), default: 0] += 1
+                    }
+                    rejected += 1
+                    verdictCounts[report.verdict, default: 0] += 1
+                    appendLog("warn", "[\(attempt)/\(currentLimit)] 已淘汰并释放：\(report.reason)")
+                }
+
+                if Task.isCancelled { return }
+                if activeMode == "fixed" && poolEmpty {
+                    appendLog("warn", "该地区在线候选节点已全部扫描完毕（共尝试 \(attemptsUsed) 次）")
+                    return
+                }
+                if unlimited {
+                    currentLimit += batchSize
+                    appendLog("info", "无限续航模式：自动继续第 \(attemptsUsed + 1) ~ \(currentLimit) 轮…")
+                    continue
+                }
+                if stopOnLimit {
+                    appendLog("warn", "达到最大尝试次数 \(currentLimit)，未命中符合条件的家宽")
+                    return
+                }
+
+                let cp = buildCheckpointInfo(
+                    attemptsUsed: attemptsUsed,
+                    currentLimit: currentLimit,
+                    batchSize: batchSize,
+                    totalScanned: seen.count,
+                    remainingCount: max(0, providers.count - idx),
+                    cfg: cfg
+                )
+                let decision = await waitForContinueDecision(cp)
+                if !decision.shouldContinue || Task.isCancelled {
+                    appendLog("warn", "已在第 \(attemptsUsed) 轮后停止优选")
+                    return
+                }
+                if decision.relaxCriteria {
+                    var notes: [String] = []
+                    if cfg.fraudMax < 60 {
+                        let next = min(60, cfg.fraudMax + 15)
+                        notes.append("风险分 \(cfg.fraudMax)→\(next)")
+                        cfg.fraudMax = next
+                    }
+                    if cfg.requireNative {
+                        cfg.requireNative = false
+                        notes.append("允许广播 IP")
+                    }
+                    if cfg.minSpeedKbps > 0 {
+                        cfg.minSpeedKbps = 0
+                        notes.append("取消最低测速")
+                    }
+                    if cfg.latencyMaxMs > 0 && cfg.latencyMaxMs < 5000 {
+                        notes.append("延迟上限 \(cfg.latencyMaxMs)→5000ms")
+                        cfg.latencyMaxMs = 5000
+                    }
+                    if !notes.isEmpty {
+                        appendLog("info", "✨ 已放宽条件：\(notes.joined(separator: "，"))")
                     }
                 }
-
-                try? await client.removeClient(token: acc.token, clientId: proxy.clientId)
-                unconfirmedByAccount.removeValue(forKey: acc.id)
-                recordCache(providerId: candidate?.clientId, countryCode: country.countryCode, verdict: report.verdict, reason: report.reason)
-                if let cid = candidate?.clientId, ["datacenter", "blacklist", "high_risk", "dead"].contains(report.verdict) {
-                    badBatch[String(cid.prefix(7)), default: 0] += 1
+                if decision.unlimited {
+                    unlimited = true
+                    appendLog("info", "♾ 已切换为无限续航模式")
                 }
-                rejected += 1
-                appendLog("warn", "[\(attempt)] 已淘汰并释放：\(report.reason)")
+                let extra = decision.extraRounds > 0 ? decision.extraRounds : batchSize
+                currentLimit += extra
+                appendLog("info", "▶ 继续第 \(attemptsUsed + 1) ~ \(currentLimit) 轮优选…")
             }
-
-            appendLog("warn", "达到最大尝试次数 \(cfg.maxAttempts)，未命中符合条件的家宽")
         } catch is CancellationError {
             for (accId, cid) in unconfirmedByAccount {
                 if let tok = poolAccounts.first(where: { $0.id == accId })?.token {

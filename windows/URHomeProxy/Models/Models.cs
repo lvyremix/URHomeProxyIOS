@@ -182,7 +182,44 @@ public sealed class HuntRequest
 
     [JsonPropertyName("use_pro_native_residential_lock")]
     public bool UseProNativeResidentialLock { get; set; } = true;
+
+    [JsonPropertyName("on_batch_exhausted")]
+    public string OnBatchExhausted { get; set; } = "ask"; // "ask" | "auto" | "stop"
+
+    [JsonPropertyName("auto_unlock_check")]
+    public bool AutoUnlockCheck { get; set; } = false;
 }
+
+public sealed record HuntCheckpointInfo(
+    [property: JsonPropertyName("attempts")] int Attempts,
+    [property: JsonPropertyName("current_limit")] int CurrentLimit,
+    [property: JsonPropertyName("batch_size")] int BatchSize,
+    [property: JsonPropertyName("total_scanned")] int TotalScanned,
+    [property: JsonPropertyName("candidates_remaining")] int CandidatesRemaining,
+    [property: JsonPropertyName("by_verdict")] Dictionary<string, int> ByVerdict,
+    [property: JsonPropertyName("summary")] string Summary,
+    [property: JsonPropertyName("can_relax")] bool CanRelax,
+    [property: JsonPropertyName("relax_description")] string? RelaxDescription);
+
+public sealed record ContinueDecision(
+    bool Continue,
+    int ExtraRounds = 25,
+    bool Unlimited = false,
+    bool RelaxCriteria = false);
+
+public sealed record UnlockCheckItem(
+    [property: JsonPropertyName("service")] string Service,
+    [property: JsonPropertyName("status")] string Status, // "unlocked" | "originals_only" | "blocked" | "unknown"
+    [property: JsonPropertyName("region")] string? Region,
+    [property: JsonPropertyName("summary")] string Summary,
+    [property: JsonPropertyName("latency_ms")] double LatencyMs);
+
+public sealed record PoolHealthItem(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("ip")] string Ip,
+    [property: JsonPropertyName("status")] string Status, // "ok" | "drifted" | "offline"
+    [property: JsonPropertyName("latency_ms")] double LatencyMs,
+    [property: JsonPropertyName("observed_ip")] string? ObservedIp);
 
 public sealed record StageOutcome(
     [property: JsonPropertyName("stage")] string Stage,
@@ -229,7 +266,8 @@ public sealed record LockedResidentialResult(
     [property: JsonPropertyName("purity_tier")] string PurityTier = "🏠 标准级家宽",
     [property: JsonPropertyName("speed_kbps")] double? SpeedKbps = null,
     [property: JsonPropertyName("account_id")] string? AccountId = null,
-    [property: JsonPropertyName("account_name")] string? AccountName = null)
+    [property: JsonPropertyName("account_name")] string? AccountName = null,
+    [property: JsonPropertyName("unlocks")] List<UnlockCheckItem>? Unlocks = null)
 {
     public static string ComputePurityTier(int purityScore, bool isResidential)
     {
@@ -320,4 +358,19 @@ public sealed class AppPreferences
 
     [JsonPropertyName("bootstrap_proxy_url")]
     public string? BootstrapProxyUrl { get; set; }
+
+    [JsonPropertyName("webhook_url")]
+    public string? WebhookUrl { get; set; }
+
+    [JsonPropertyName("notify_on_lock")]
+    public bool NotifyOnLock { get; set; } = true;
+
+    [JsonPropertyName("notify_on_checkpoint")]
+    public bool NotifyOnCheckpoint { get; set; } = true;
+
+    [JsonPropertyName("notify_on_alert")]
+    public bool NotifyOnAlert { get; set; } = true;
+
+    [JsonPropertyName("custom_proxy_domains")]
+    public List<string> CustomProxyDomains { get; set; } = [];
 }

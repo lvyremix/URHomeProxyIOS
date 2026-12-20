@@ -53,10 +53,12 @@ public static class Program
         urClient.ConfigureBootstrapProxy(prefs.BootstrapProxyUrl);
 
         var analyzer = new ResidentialAnalyzer();
+        var unlockChecker = new UnlockChecker();
+        var notifier = new WebhookNotifier();
         var cache = new ProviderCache(Path.Combine(dataDir, "provider-cache.json"));
         var favorites = new FavoriteStore(Path.Combine(dataDir, "favorites.json"));
         var router = new SplitRouter();
-        router.Configure(prefs.RoutingMode, prefs.CustomBypassDomains);
+        router.Configure(prefs.RoutingMode, prefs.CustomBypassDomains, prefs.CustomProxyDomains);
         var localProxy = new LocalProxyServer(router);
         localProxy.SetKillSwitchEnabled(prefs.KillSwitchEnabled);
         var sysProxy = new WindowsSystemProxy();
@@ -64,7 +66,7 @@ public static class Program
 
         var runtime = new AppRuntimeState(
             dataDir, prefsPath, prefs, apiToken,
-            credStore, accountsPath, urClient, analyzer, cache, favorites,
+            credStore, accountsPath, urClient, analyzer, unlockChecker, notifier, cache, favorites,
             localProxy, sysProxy, engine);
 
         engine.OnLockedAsync = async (locked, req) =>
@@ -72,6 +74,23 @@ public static class Program
             runtime.RecordLockedResult(locked, req.CountryLocationId);
             if (req.AutoConnectProxy)
                 await runtime.ActivateLockedProxyAsync(locked, req.AutoEnableSystemProxy, forceTakeover: false);
+            if (req.AutoUnlockCheck)
+                _ = Task.Run(() => runtime.RunUnlockCheckAsync(locked, CancellationToken.None));
+        };
+
+        engine.OnNotifyAsync = async (eventKind, title, body) =>
+        {
+            if (string.IsNullOrWhiteSpace(runtime.Prefs.WebhookUrl)) return;
+            var shouldSend = eventKind switch
+            {
+                "lock" => runtime.Prefs.NotifyOnLock,
+                "checkpoint" => runtime.Prefs.NotifyOnCheckpoint,
+                _ => runtime.Prefs.NotifyOnAlert
+            };
+            if (!shouldSend) return;
+            var (ok, detail) = await runtime.Notifier.SendAsync(runtime.Prefs.WebhookUrl, title, body);
+            if (!ok)
+                runtime.Engine.Emit("warn", "warn", $"Webhook 推送失败：{detail}");
         };
 
         // Start background Exit IP Drift Watchdog (with Fail-Closed Kill Switch & Auto-Heal)
@@ -98,7 +117,7 @@ public static class Program
 
         if (headless)
         {
-            Console.WriteLine($"URHomeProxy v1.1.1 headless mode listening on {dashboardUrl}");
+            Console.WriteLine($"URHomeProxy v1.2.0 headless mode listening on {dashboardUrl}");
             Console.CancelKeyPress += (_, e) =>
             {
                 e.Cancel = true;
@@ -214,12 +233,14 @@ public static class Program
 
             return Results.Json(new
             {
-                version = "1.1.1",
+                version = "1.2.0",
                 account,
                 accounts = rt.GetAccountSummaries(),
                 pool = maskedPool,
                 favorites_count = rt.Favorites.List().Count,
                 hunting = rt.Engine.IsRunning,
+                awaiting_continue = rt.Engine.AwaitingContinue,
+                checkpoint = rt.Engine.PendingCheckpoint,
                 stats = rt.Engine.Stats,
                 locked = locked is null ? null : MaskLocked(locked),
                 proxy_status = rt.LocalProxy.GetStatus(rt.SysProxy.IsEnabled),
@@ -498,6 +519,63 @@ public static class Program
             return Results.Json(new { ok = true }, JsonOpts);
         });
 
+        app.MapPost("/api/hunt/continue", async (HttpRequest req, CancellationToken ct) =>
+        {
+            var body = await req.ReadFromJsonAsync<ContinueHuntDto>(JsonOpts, ct) ?? new ContinueHuntDto(true);
+            var accepted = rt.Engine.SubmitContinueDecision(new ContinueDecision(
+                body.Continue,
+                body.ExtraRounds > 0 ? body.ExtraRounds : 25,
+                body.Unlimited,
+                body.Relax));
+            if (!accepted)
+                return Results.Json(new { ok = false, error = "当前没有等待确认的优选任务" }, statusCode: 409);
+            return Results.Json(new { ok = true }, JsonOpts);
+        });
+
+        app.MapPost("/api/proxy/unlock-check", async (CancellationToken ct) =>
+        {
+            var locked = rt.Engine.LockedResult;
+            if (locked is null)
+                return Results.Json(new { error = "尚未锁定家宽节点" }, statusCode: 400);
+
+            var unlocks = await rt.RunUnlockCheckAsync(locked, ct);
+            return Results.Json(new { ok = true, unlocks }, JsonOpts);
+        });
+
+        app.MapPost("/api/pool/health", async (CancellationToken ct) =>
+        {
+            var nodes = rt.GetPoolSnapshot();
+            var tasks = nodes.Select(async n =>
+            {
+                try
+                {
+                    var (obsIp, ms) = await rt.Analyzer.QuickExitProbeAsync(n.Proxy, ct);
+                    if (string.IsNullOrEmpty(obsIp))
+                        return new PoolHealthItem(n.Id, n.Ip, "offline", Math.Round(ms, 1), null);
+                    var ok = string.Equals(obsIp, n.Ip, StringComparison.OrdinalIgnoreCase);
+                    return new PoolHealthItem(n.Id, n.Ip, ok ? "ok" : "drifted", Math.Round(ms, 1), obsIp);
+                }
+                catch
+                {
+                    return new PoolHealthItem(n.Id, n.Ip, "offline", 0, null);
+                }
+            });
+            var items = await Task.WhenAll(tasks);
+            return Results.Json(new { ok = true, items }, JsonOpts);
+        });
+
+        app.MapPost("/api/notify/test", async (HttpRequest req, CancellationToken ct) =>
+        {
+            var body = await req.ReadFromJsonAsync<NotifyTestDto>(JsonOpts, ct);
+            var url = string.IsNullOrWhiteSpace(body?.WebhookUrl) ? rt.Prefs.WebhookUrl : body.WebhookUrl.Trim();
+            var (ok, detail) = await rt.Notifier.SendAsync(
+                url,
+                "🔔 URHomeProxy 通知测试",
+                "Webhook 推送已连通！后续将在锁定家宽、满轮暂停询问、防泄漏熔断时通知你。",
+                ct);
+            return Results.Json(new { ok, detail }, JsonOpts, statusCode: ok ? 200 : 400);
+        });
+
         app.MapPost("/api/cache/clear", () =>
         {
             rt.Cache.Clear();
@@ -598,18 +676,29 @@ public static class Program
 
             var needRestartProxy = rt.LocalProxy.IsRunning &&
                                    (updated.ProxyPort != rt.Prefs.ProxyPort || updated.LanShare != rt.Prefs.LanShare);
+            var mode = updated.RoutingMode?.Trim().ToLowerInvariant() switch
+            {
+                "global" => "global",
+                "focused" => "focused",
+                _ => "smart"
+            };
             rt.Prefs.ProxyPort = Math.Clamp(updated.ProxyPort, 1024, 65535);
-            rt.Prefs.RoutingMode = updated.RoutingMode == "global" ? "global" : "smart";
+            rt.Prefs.RoutingMode = mode;
             rt.Prefs.LanShare = updated.LanShare;
             rt.Prefs.CustomBypassDomains = updated.CustomBypassDomains ?? [];
+            rt.Prefs.CustomProxyDomains = updated.CustomProxyDomains ?? [];
             rt.Prefs.DriftWatchdogEnabled = updated.DriftWatchdogEnabled;
             rt.Prefs.DriftCheckIntervalSec = Math.Clamp(updated.DriftCheckIntervalSec, 30, 3600);
             rt.Prefs.ProxyCheckApiKey = string.IsNullOrWhiteSpace(updated.ProxyCheckApiKey) ? null : updated.ProxyCheckApiKey.Trim();
             rt.Prefs.KillSwitchEnabled = updated.KillSwitchEnabled;
             rt.Prefs.AutoHealEnabled = updated.AutoHealEnabled;
             rt.Prefs.BootstrapProxyUrl = string.IsNullOrWhiteSpace(updated.BootstrapProxyUrl) ? null : updated.BootstrapProxyUrl.Trim();
+            rt.Prefs.WebhookUrl = string.IsNullOrWhiteSpace(updated.WebhookUrl) ? null : updated.WebhookUrl.Trim();
+            rt.Prefs.NotifyOnLock = updated.NotifyOnLock;
+            rt.Prefs.NotifyOnCheckpoint = updated.NotifyOnCheckpoint;
+            rt.Prefs.NotifyOnAlert = updated.NotifyOnAlert;
 
-            rt.LocalProxy.Router.Configure(rt.Prefs.RoutingMode, rt.Prefs.CustomBypassDomains);
+            rt.LocalProxy.Router.Configure(rt.Prefs.RoutingMode, rt.Prefs.CustomBypassDomains, rt.Prefs.CustomProxyDomains);
             rt.LocalProxy.SetKillSwitchEnabled(rt.Prefs.KillSwitchEnabled);
             rt.UrClient.ConfigureBootstrapProxy(rt.Prefs.BootstrapProxyUrl);
             SavePreferences(rt.PrefsPath, rt.Prefs);
@@ -622,8 +711,14 @@ public static class Program
                 if (wasSys) rt.SysProxy.Enable($"127.0.0.1:{rt.LocalProxy.Port}", forceTakeover: true);
             }
 
+            var modeLabel = rt.Prefs.RoutingMode switch
+            {
+                "global" => "全局家宽",
+                "focused" => "关键业务分流",
+                _ => "智能分流"
+            };
             rt.Engine.Emit("info", "info",
-                $"代理设置已保存（端口 {rt.Prefs.ProxyPort}，模式 {(rt.Prefs.RoutingMode == "global" ? "全局家宽" : "智能分流")}，防泄漏 {(rt.Prefs.KillSwitchEnabled ? "开" : "关")}，自动自愈 {(rt.Prefs.AutoHealEnabled ? "开" : "关")}）");
+                $"代理设置已保存（端口 {rt.Prefs.ProxyPort}，模式 {modeLabel}，防泄漏 {(rt.Prefs.KillSwitchEnabled ? "开" : "关")}，自动自愈 {(rt.Prefs.AutoHealEnabled ? "开" : "关")}）");
             return Results.Json(new { ok = true, preferences = rt.Prefs, status = rt.LocalProxy.GetStatus(rt.SysProxy.IsEnabled) }, JsonOpts);
         });
 
@@ -756,6 +851,7 @@ public static class Program
         locked.Stages,
         locked.AccountId,
         locked.AccountName,
+        unlocks = locked.Unlocks,
         proxy = new
         {
             locked.Proxy.ClientId,
@@ -870,6 +966,15 @@ public static class Program
     public sealed record SystemProxyDto(
         [property: JsonPropertyName("enabled")] bool Enabled,
         [property: JsonPropertyName("force_takeover")] bool ForceTakeover = false);
+
+    public sealed record ContinueHuntDto(
+        [property: JsonPropertyName("continue")] bool Continue = true,
+        [property: JsonPropertyName("extra_rounds")] int ExtraRounds = 25,
+        [property: JsonPropertyName("unlimited")] bool Unlimited = false,
+        [property: JsonPropertyName("relax")] bool Relax = false);
+
+    public sealed record NotifyTestDto(
+        [property: JsonPropertyName("webhook_url")] string? WebhookUrl = null);
 }
 
 internal sealed class AppRuntimeState
@@ -883,6 +988,8 @@ internal sealed class AppRuntimeState
     public bool PersistCredentials { get; private set; } = true;
     public IURNetworkClient UrClient { get; }
     public IResidentialAnalyzer Analyzer { get; }
+    public UnlockChecker UnlockChecker { get; }
+    public WebhookNotifier Notifier { get; }
     public ProviderCache Cache { get; }
     public FavoriteStore Favorites { get; }
     public LocalProxyServer LocalProxy { get; }
@@ -902,7 +1009,8 @@ internal sealed class AppRuntimeState
     public AppRuntimeState(
         string dataDir, string prefsPath, AppPreferences prefs, string apiToken,
         DpapiSecretStore credStore, string accountsPath,
-        IURNetworkClient urClient, IResidentialAnalyzer analyzer, ProviderCache cache, FavoriteStore favorites,
+        IURNetworkClient urClient, IResidentialAnalyzer analyzer, UnlockChecker unlockChecker, WebhookNotifier notifier,
+        ProviderCache cache, FavoriteStore favorites,
         LocalProxyServer localProxy, WindowsSystemProxy sysProxy, HuntEngine engine)
     {
         DataDir = dataDir;
@@ -913,6 +1021,8 @@ internal sealed class AppRuntimeState
         AccountsPath = accountsPath;
         UrClient = urClient;
         Analyzer = analyzer;
+        UnlockChecker = unlockChecker;
+        Notifier = notifier;
         Cache = cache;
         Favorites = favorites;
         LocalProxy = localProxy;
@@ -920,6 +1030,23 @@ internal sealed class AppRuntimeState
         Engine = engine;
 
         LoadAccountsOrMigrate();
+    }
+
+    public async Task<List<UnlockCheckItem>> RunUnlockCheckAsync(LockedResidentialResult locked, CancellationToken ct)
+    {
+        Engine.Emit("info", "info", $"🎬 正在对 {locked.Ip} 进行 AI 与流媒体解锁检测…");
+        var items = await UnlockChecker.CheckAllAsync(locked.Proxy, ct);
+        var updated = locked with { Unlocks = items };
+        if (Engine.LockedResult?.Id == locked.Id)
+            Engine.SetLockedResult(updated);
+        UpdatePoolNode(updated);
+        var summary = string.Join(" · ", items.Select(i =>
+        {
+            var icon = i.Status switch { "unlocked" => "✓", "originals_only" => "◐", "blocked" => "✕", _ => "?" };
+            return $"{i.Service}:{icon}";
+        }));
+        Engine.Emit("unlock", "ok", $"🎬 解锁检测完成：{summary}", items);
+        return items;
     }
 
     private void LoadAccountsOrMigrate()
@@ -1365,6 +1492,15 @@ internal sealed class AppRuntimeState
                     Engine.Emit("drift", "warn", $"出口巡检告警：{issue}");
                 }
 
+                if (Prefs.NotifyOnAlert && !string.IsNullOrWhiteSpace(Prefs.WebhookUrl))
+                {
+                    var alertTitle = Prefs.KillSwitchEnabled ? "🛡 URHomeProxy 防泄漏熔断" : "⚠ URHomeProxy 出口巡检告警";
+                    _ = Task.Run(async () =>
+                    {
+                        try { await Notifier.SendAsync(Prefs.WebhookUrl, alertTitle, $"{issue}\n已{(Prefs.KillSwitchEnabled ? "阻断代理防泄漏" : "记录告警")}。"); } catch { }
+                    });
+                }
+
                 if (Prefs.AutoHealEnabled && !Engine.IsRunning)
                 {
                     _ = Task.Run(() => TryAutoHealAsync(locked, ct), ct);
@@ -1420,7 +1556,8 @@ internal sealed class AppRuntimeState
                 ConfirmWaitSec = 8,
                 AutoConnectProxy = true,
                 AutoEnableSystemProxy = SysProxy.IsEnabled,
-                ProxyCheckApiKey = Prefs.ProxyCheckApiKey
+                ProxyCheckApiKey = Prefs.ProxyCheckApiKey,
+                OnBatchExhausted = "stop"
             });
         }
         catch (Exception ex)

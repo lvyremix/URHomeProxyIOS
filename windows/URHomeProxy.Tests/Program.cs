@@ -605,6 +605,174 @@ await RunTest("URNetworkClient parses top-level and nested auth/api-key response
     Assert(key == "urn_nested_key", $"CreateApiKey nested mismatch: {key}");
 });
 
+// 18. v1.2.0: HuntEngine batch checkpoint pauses, preserves candidate pool, relaxes and locks in batch 2
+await RunTest("HuntEngine batch checkpoint pauses at limit, relaxes criteria, and locks winner in batch 2", async () =>
+{
+    var fakeUr = new CheckpointURClient();
+    var analyzer = new CheckpointAnalyzer();
+    var cache = new ProviderCache();
+    var engine = new HuntEngine(fakeUr, analyzer, cache);
+
+    await engine.StartHuntAsync("tok", false, new HuntRequest
+    {
+        CountryLocationId = "loc-us",
+        CountryCode = "US",
+        CountryName = "美国",
+        Mode = "fixed",
+        MaxAttempts = 2,
+        FraudMax = 20,
+        RequireNative = true,
+        MinSpeedKbps = 500,
+        LatencyMaxMs = 2000,
+        WarmupSeconds = 0,
+        ConfirmWaitSec = 0,
+        OnBatchExhausted = "ask",
+        AutoConnectProxy = false
+    });
+
+    var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
+    while (!engine.AwaitingContinue && engine.IsRunning && DateTimeOffset.UtcNow < deadline)
+        await Task.Delay(30);
+
+    Assert(engine.AwaitingContinue && engine.PendingCheckpoint is not null, "Should pause at batch limit 2 awaiting continue");
+    Assert(engine.PendingCheckpoint!.Attempts == 2, $"Expected 2 attempts before pause, got {engine.PendingCheckpoint.Attempts}");
+    Assert(engine.PendingCheckpoint.CanRelax, "Should offer smart relax option when criteria are strict");
+    var pagesBeforeContinue = fakeUr.FindCalls;
+
+    var accepted = engine.SubmitContinueDecision(new ContinueDecision(Continue: true, ExtraRounds: 5, Unlimited: false, RelaxCriteria: true));
+    Assert(accepted, "Continue decision should be accepted");
+
+    deadline = DateTimeOffset.UtcNow.AddSeconds(10);
+    while (engine.IsRunning && DateTimeOffset.UtcNow < deadline)
+        await Task.Delay(30);
+
+    Assert(!engine.IsRunning, "Hunt should finish after locking winner in batch 2");
+    Assert(engine.LockedResult is not null && engine.LockedResult.Ip == "73.162.10.99", $"Expected batch 2 winner, got {engine.LockedResult?.Ip ?? "null"}");
+    Assert(fakeUr.FindCalls == pagesBeforeContinue, "Should reuse existing candidate pool without re-scanning batch 1");
+});
+
+// 19. v1.2.0: HuntEngine exits promptly on Stop decision or StopHuntAsync while paused
+await RunTest("HuntEngine stops cleanly on continue=false or StopHuntAsync while paused", async () =>
+{
+    var engine1 = new HuntEngine(new CheckpointURClient(), new CheckpointAnalyzer(), new ProviderCache());
+    await engine1.StartHuntAsync("tok", false, new HuntRequest
+    {
+        CountryLocationId = "loc-us", CountryCode = "US", CountryName = "美国",
+        Mode = "fixed", MaxAttempts = 1, WarmupSeconds = 0, ConfirmWaitSec = 0, OnBatchExhausted = "ask", AutoConnectProxy = false
+    });
+    var d1 = DateTimeOffset.UtcNow.AddSeconds(5);
+    while (!engine1.AwaitingContinue && DateTimeOffset.UtcNow < d1) await Task.Delay(20);
+    Assert(engine1.AwaitingContinue, "engine1 should pause");
+    engine1.SubmitContinueDecision(new ContinueDecision(false));
+    while (engine1.IsRunning && DateTimeOffset.UtcNow < d1) await Task.Delay(20);
+    Assert(!engine1.IsRunning && !engine1.AwaitingContinue, "engine1 should exit after continue=false");
+
+    var engine2 = new HuntEngine(new CheckpointURClient(), new CheckpointAnalyzer(), new ProviderCache());
+    await engine2.StartHuntAsync("tok", false, new HuntRequest
+    {
+        CountryLocationId = "loc-us", CountryCode = "US", CountryName = "美国",
+        Mode = "fixed", MaxAttempts = 1, WarmupSeconds = 0, ConfirmWaitSec = 0, OnBatchExhausted = "ask", AutoConnectProxy = false
+    });
+    var d2 = DateTimeOffset.UtcNow.AddSeconds(5);
+    while (!engine2.AwaitingContinue && DateTimeOffset.UtcNow < d2) await Task.Delay(20);
+    Assert(engine2.AwaitingContinue, "engine2 should pause");
+    var sw = System.Diagnostics.Stopwatch.StartNew();
+    await engine2.StopHuntAsync("tok");
+    sw.Stop();
+    Assert(!engine2.IsRunning && sw.Elapsed.TotalSeconds < 2, $"StopHuntAsync while paused took {sw.Elapsed.TotalSeconds:F2}s");
+});
+
+// 20. v1.2.0: HuntEngine OnBatchExhausted="auto" automatically continues past limit
+await RunTest("HuntEngine auto-continues across batch limit when OnBatchExhausted=auto", async () =>
+{
+    var engine = new HuntEngine(new CheckpointURClient(), new CheckpointAnalyzer(), new ProviderCache());
+    await engine.StartHuntAsync("tok", false, new HuntRequest
+    {
+        CountryLocationId = "loc-us", CountryCode = "US", CountryName = "美国",
+        Mode = "fixed", MaxAttempts = 2, WarmupSeconds = 0, ConfirmWaitSec = 0, OnBatchExhausted = "auto", AutoConnectProxy = false
+    });
+    var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
+    while (engine.IsRunning && DateTimeOffset.UtcNow < deadline) await Task.Delay(30);
+    Assert(!engine.IsRunning && engine.LockedResult is not null && engine.LockedResult.Ip == "73.162.10.99",
+        $"Auto-continue should cross batch limit and lock winner (attempts={engine.Stats.Attempts})");
+});
+
+// 21. v1.2.0: UnlockChecker parses ChatGPT, Claude, Netflix (full & originals-only), TikTok, YouTube, Cloudflare
+await RunTest("UnlockChecker parses AI and streaming unlock responses accurately", async () =>
+{
+    var ep = new ProxyEndpoint("u1", "proxy.test", 7001, null, "tok", null, null);
+    var probeFull = new FakeProxyProbe((host, path) => (host, path) switch
+    {
+        ("chatgpt.com", "/cdn-cgi/trace") => new ProxyProbeResponse(200, "ip=1.2.3.4\nloc=US\ncolo=LAX\n", 80),
+        ("ios.chat.openai.com", _) => new ProxyProbeResponse(200, """{"status":"normal"}""", 120),
+        ("claude.ai", "/cdn-cgi/trace") => new ProxyProbeResponse(200, "loc=US\n", 70),
+        ("claude.ai", "/login") => new ProxyProbeResponse(200, "<html>Claude</html>", 130),
+        ("www.netflix.com", "/title/81280792") => new ProxyProbeResponse(200, """{"country":"us"}""", 150),
+        ("www.tiktok.com", _) => new ProxyProbeResponse(200, """{"region":"US"}""", 110),
+        ("www.youtube.com", _) => new ProxyProbeResponse(200, """{"countryCode":"US"}""", 140),
+        ("www.cloudflare.com", "/cdn-cgi/trace") => new ProxyProbeResponse(200, "ip=1.2.3.4\nloc=US\ncolo=LAX\n", 60),
+        _ => new ProxyProbeResponse(404, "", 50)
+    });
+    var full = await new UnlockChecker(probeFull).CheckAllAsync(ep);
+    Assert(full.Count == 6, $"Expected 6 unlock checks, got {full.Count}");
+    Assert(full.All(x => x.Status == "unlocked"), $"Expected all unlocked, got: {string.Join(", ", full.Select(x => $"{x.Service}={x.Status}"))}");
+    Assert(full.First(x => x.Service == "Cloudflare").Summary.Contains("US · LAX"), "Cloudflare summary should contain loc & colo");
+
+    var probeOrig = new FakeProxyProbe((host, path) => (host, path) switch
+    {
+        ("www.netflix.com", "/title/81280792") => new ProxyProbeResponse(404, "", 120),
+        ("www.netflix.com", "/title/80018499") => new ProxyProbeResponse(200, """{"country":"jp"}""", 120),
+        ("chatgpt.com", "/cdn-cgi/trace") => new ProxyProbeResponse(200, "loc=HK\n", 90),
+        _ => new ProxyProbeResponse(403, "", 80)
+    });
+    var orig = await new UnlockChecker(probeOrig).CheckAllAsync(ep);
+    Assert(orig.First(x => x.Service == "Netflix").Status == "originals_only", "Netflix should detect originals_only");
+    Assert(orig.First(x => x.Service == "ChatGPT").Status == "blocked", "ChatGPT should block HK");
+});
+
+// 22. v1.2.0: WebhookNotifier formats all supported platforms
+await RunTest("WebhookNotifier builds valid payloads for Discord, Telegram, DingTalk, Feishu, WeCom, Bark, and generic", () =>
+{
+    var (_, discord) = WebhookNotifier.BuildPayload("https://discord.com/api/webhooks/1/abc", "T", "B");
+    Assert(discord.Contains("\"content\""), $"Discord payload invalid: {discord}");
+
+    var (tgUrl, tgBody) = WebhookNotifier.BuildPayload("https://api.telegram.org/bot123/sendMessage?chat_id=999", "T", "B");
+    Assert(!tgUrl.Contains("chat_id=") && tgBody.Contains("\"chat_id\":\"999\"") && tgBody.Contains("\"text\""), $"Telegram payload invalid: {tgUrl} {tgBody}");
+
+    var (_, dt) = WebhookNotifier.BuildPayload("https://oapi.dingtalk.com/robot/send?access_token=abc", "T", "B");
+    Assert(dt.Contains("\"msgtype\":\"text\"") && dt.Contains("[URHomeProxy]"), $"DingTalk payload invalid: {dt}");
+
+    var (_, fs) = WebhookNotifier.BuildPayload("https://open.feishu.cn/open-apis/bot/v2/hook/abc", "T", "B");
+    Assert(fs.Contains("\"msgtype\":\"text\""), $"Feishu payload invalid: {fs}");
+
+    var (_, wc) = WebhookNotifier.BuildPayload("https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=abc", "T", "B");
+    Assert(wc.Contains("\"msgtype\":\"text\""), $"WeCom payload invalid: {wc}");
+
+    var (_, bark) = WebhookNotifier.BuildPayload("https://api.day.app/mykey", "T", "B");
+    Assert(bark.Contains("\"group\":\"URHomeProxy\""), $"Bark payload invalid: {bark}");
+
+    var (_, gen) = WebhookNotifier.BuildPayload("https://example.com/hook", "T", "B");
+    Assert(gen.Contains("\"app\":\"URHomeProxy\"") && gen.Contains("\"message\""), $"Generic payload invalid: {gen}");
+    return Task.CompletedTask;
+});
+
+// 23. v1.2.0: SplitRouter focused mode saves bandwidth for risk-sensitive business domains only
+await RunTest("SplitRouter focused mode routes only sensitive business and custom proxy domains via proxy", () =>
+{
+    var router = new SplitRouter();
+    router.Configure("focused", customBypassDomains: ["skip.openai.com"], customProxyDomains: ["myshop.test"]);
+    Assert(router.Decide("chatgpt.com") == RouteAction.Proxy, "ChatGPT must use proxy in focused mode");
+    Assert(router.Decide("api.anthropic.com") == RouteAction.Proxy, "Claude API must use proxy in focused mode");
+    Assert(router.Decide("www.tiktok.com") == RouteAction.Proxy, "TikTok must use proxy in focused mode");
+    Assert(router.Decide("sub.myshop.test") == RouteAction.Proxy, "Custom proxy domain must use proxy in focused mode");
+    Assert(router.Decide("skip.openai.com") == RouteAction.Direct, "Custom bypass must override focused proxy rules");
+    Assert(router.Decide("www.wikipedia.org") == RouteAction.Direct, "General overseas traffic stays direct in focused mode");
+    Assert(router.Decide("www.baidu.com") == RouteAction.Direct, "CN traffic stays direct in focused mode");
+    Assert(router.Decide("192.168.1.1") == RouteAction.Direct, "LAN stays direct in focused mode");
+    Assert(router.Decide("1.1.1.1") == RouteAction.Direct, "Raw public IP stays direct in focused mode");
+    return Task.CompletedTask;
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;
 
@@ -617,10 +785,66 @@ static int GetFreeTcpPort()
     return p;
 }
 
-sealed class FakeProxyProbe(Func<string, ProxyProbeResponse> responder) : IProxyProbe
+sealed class FakeProxyProbe : IProxyProbe
 {
+    private readonly Func<string, string, ProxyProbeResponse> _responder;
+    public FakeProxyProbe(Func<string, ProxyProbeResponse> responder) => _responder = (host, _) => responder(host);
+    public FakeProxyProbe(Func<string, string, ProxyProbeResponse> responder) => _responder = responder;
+
     public Task<ProxyProbeResponse> HttpsGetViaProxyAsync(ProxyEndpoint proxy, string targetHost, string path, TimeSpan timeout, Dictionary<string, string>? extraHeaders = null, CancellationToken ct = default) =>
-        Task.FromResult(responder(targetHost));
+        Task.FromResult(_responder(targetHost, path));
+}
+
+sealed class CheckpointURClient : IURNetworkClient
+{
+    public int FindCalls { get; private set; }
+    private int _seq;
+    public Task<List<CountryOption>> GetLocationsAsync(CancellationToken ct = default) => Task.FromResult(new List<CountryOption>());
+    public Task<List<CountryOption>> SearchLocationsAsync(string query, string rankMode = "speed", CancellationToken ct = default) => Task.FromResult(new List<CountryOption>());
+    public Task<(string ByJwt, string? SessionId)> RedeemAuthCodeAsync(string authCode, CancellationToken ct = default) => Task.FromResult<(string, string?)>(("jwt", "sid"));
+    public Task<(string ByJwt, string? SessionId)> LoginWithPasswordAsync(string userAuth, string password, CancellationToken ct = default) => Task.FromResult<(string, string?)>(("jwt", "sid"));
+    public Task<string> CreateApiKeyAsync(string byJwt, string name = "URHomeProxy", CancellationToken ct = default) => Task.FromResult("key");
+    public Task<string> CreateGuestJwtAsync(CancellationToken ct = default) => Task.FromResult("g");
+    public Task<(string Token, string AuthMode, string NetworkName, string? SeedPhrase)> CreateAutoAccountAsync(CancellationToken ct = default) => Task.FromResult<(string, string, string, string?)>(("k", "auto", "n", "s"));
+    public Task<AccountBalance?> GetBalanceAsync(string token, CancellationToken ct = default) => Task.FromResult<AccountBalance?>(null);
+    public Task<bool> RevokeSessionAsync(string token, string? sessionId = null, CancellationToken ct = default) => Task.FromResult(true);
+    public Task<(string? Email, string? NetworkName)> GetUserAsync(string token, CancellationToken ct = default) => Task.FromResult<(string?, string?)>((null, null));
+    public Task<(List<ProxyEndpoint> Proxies, bool PlanPro)> ListProxiesAsync(string token, CancellationToken ct = default) =>
+        Task.FromResult((new List<ProxyEndpoint>(), true));
+    public Task<List<ProviderCandidate>> FindProvidersAsync(string token, string locationId, IReadOnlyCollection<string>? excludeClientIds = null, int count = 200, CancellationToken ct = default)
+    {
+        FindCalls++;
+        if (FindCalls > 1) return Task.FromResult(new List<ProviderCandidate>());
+        return Task.FromResult(new List<ProviderCandidate>
+        {
+            new("cp-dc-1", 1, 9000, [], "California", "LA", "US"),
+            new("cp-dc-2", 1, 8000, [], "Texas", "Dallas", "US"),
+            new("cp-win-3", 1, 7000, [], "Oregon", "Portland", "US"),
+            new("cp-extra-4", 1, 6000, [], "Washington", "Seattle", "US"),
+        });
+    }
+    public Task<ProxyEndpoint> CreateProxyAsync(string token, string? locationId, string? providerClientId, string description, bool proNativeResidentialLock = false, CancellationToken ct = default)
+    {
+        var n = Interlocked.Increment(ref _seq);
+        return Task.FromResult(new ProxyEndpoint($"cp-px-{n}", "p.test", 7000 + n, null, $"t-{n}", null, null, description, providerClientId));
+    }
+    public Task RemoveClientAsync(string token, string clientId, CancellationToken ct = default) => Task.CompletedTask;
+}
+
+sealed class CheckpointAnalyzer : IResidentialAnalyzer
+{
+    public Task<DetectorEvaluationResult> AnalyzeAsync(ProxyEndpoint proxy, HuntRequest criteria, bool runAllDiagnostics = false, Func<StageOutcome, Task>? onStage = null, CancellationToken ct = default)
+    {
+        if (proxy.ProviderClientId == "cp-win-3")
+        {
+            return Task.FromResult(new DetectorEvaluationResult(true, "qualified", "通过", "73.162.10.99", "US", "Oregon", "Portland", "Comcast", "Comcast", "AS7922", 140, 85, true, true, "5/5",
+                new ExitDiagnostics(false, false, false, true, false, 15, "Residential", "no", 10, 12, [], false, "whois.arin.net", "COMCAST"), new()));
+        }
+        return Task.FromResult(new DetectorEvaluationResult(false, "datacenter", "模拟机房", "34.1.2.3", "US", null, null, "AWS", "AWS", "AS16509", 90, 0, false, false, "5/5",
+            new ExitDiagnostics(true, false, false, false, true, 90, "Hosting", "no", 80, 80, [], true, null, null), new()));
+    }
+    public Task<(string? Ip, double LatencyMs)> QuickExitProbeAsync(ProxyEndpoint proxy, CancellationToken ct = default) =>
+        Task.FromResult<(string?, double)>(("73.162.10.99", 120));
 }
 
 sealed class FakeHttpHandler(Func<string, (HttpStatusCode Code, string Body)> responder) : HttpMessageHandler

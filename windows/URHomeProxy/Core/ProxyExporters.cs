@@ -98,7 +98,7 @@ public static class ProxyExporters
     public static string BuildClashYaml(IReadOnlyList<LockedResidentialResult> nodes)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("# URHomeProxy v1.1.1 家宽锁定导出（内含代理鉴权 Token，请勿外传）");
+        sb.AppendLine("# URHomeProxy v1.2.0 家宽锁定导出（内含代理鉴权 Token，请勿外传）");
         sb.AppendLine("mixed-port: 7890");
         sb.AppendLine("allow-lan: false");
         sb.AppendLine("mode: rule");

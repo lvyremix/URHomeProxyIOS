@@ -18,7 +18,7 @@ struct ContentView: View {
                 FavoritesSectionView()
                 LogsSectionView()
             }
-            .navigationTitle("URHomeProxy v1.1.1")
+            .navigationTitle("URHomeProxy v1.2.0")
             .sheet(isPresented: $showAuthSheet) { AuthSheetView() }
             .sheet(isPresented: $showCountryPicker) { CountryPickerSheet() }
             .sheet(isPresented: $showExportSheet) {
@@ -192,19 +192,27 @@ private struct HuntSectionView: View {
                 }
             }
 
-            DisclosureGroup("高级参数（流式翻页 / 测速 / 防泄漏）") {
+            Picker("满轮未命中策略", selection: $vm.onBatchExhausted) {
+                ForEach(BatchExhaustedPolicy.allCases) { p in
+                    Text(p.title).tag(p)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            DisclosureGroup("高级参数（流式翻页 / 测速 / 解锁 / 防泄漏）") {
                 Toggle("固定节点锁定（推荐）", isOn: $vm.fixedProviderMode)
                 Toggle("UR Pro 原生独占家宽秒锁", isOn: $vm.proNativeLockMode)
                 Toggle("多账号并发轮换加速", isOn: $vm.parallelMultiAccount)
                 Toggle("严选原生 IP（排除广播 IP）", isOn: $vm.strictNative)
                 Toggle("跳过历史坏节点缓存（保留真家宽）", isOn: $vm.skipCached)
+                Toggle("锁定后自动检测流媒体 / AI 解锁", isOn: $vm.autoUnlockCheck)
                 Toggle("防泄漏保护 (漂移/离线断 VPN)", isOn: $vm.killSwitchEnabled)
                 Toggle("掉线自动重筛自愈", isOn: $vm.autoHealEnabled)
                 Toggle("锁定后自动启动系统 VPN", isOn: $vm.autoConnectVpn)
                 Stepper("风险分上限：≤ \(vm.fraudMax)", value: $vm.fraudMax, in: 0...100, step: 5)
                 Stepper("延迟上限：≤ \(vm.latencyMaxMs)ms", value: $vm.latencyMaxMs, in: 500...10000, step: 500)
                 Stepper("最低下载测速：\(vm.minSpeedKbps) KB/s", value: $vm.minSpeedKbps, in: 0...5000, step: 100)
-                Stepper("最大尝试次数：\(vm.maxAttempts)", value: $vm.maxAttempts, in: 1...100, step: 5)
+                Stepper("每批上限次数：\(vm.maxAttempts)", value: $vm.maxAttempts, in: 5...200, step: 5)
                 Stepper("防漂移复测等待：\(vm.confirmWaitSec)s", value: $vm.confirmWaitSec, in: 0...60, step: 3)
                 HStack {
                     Text("已缓存坏节点：\(vm.cachedBadCount) 条")
@@ -213,6 +221,62 @@ private struct HuntSectionView: View {
                     Spacer()
                     Button("清空坏缓存") { vm.clearCache() }
                         .font(.caption)
+                }
+            }
+
+            if let cp = vm.pendingCheckpoint {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("⏸ 已尝试 \(cp.attempts) 轮未命中家宽（已保留候选池）")
+                        .font(.subheadline.bold())
+                        .foregroundColor(.orange)
+                    Text("已扫描 \(cp.totalScanned) 个 · 队列剩余 \(cp.remainingCount) 个 · \(cp.summary)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        Button("继续 +25 轮") {
+                            vm.decideContinue(shouldContinue: true, extraRounds: 25)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .font(.caption.weight(.semibold))
+                        if cp.canRelax {
+                            Button("放宽 +25") {
+                                vm.decideContinue(shouldContinue: true, extraRounds: 25, relaxCriteria: true)
+                            }
+                            .buttonStyle(.bordered)
+                            .font(.caption.weight(.semibold))
+                        }
+                        Button("无限续航") {
+                            vm.decideContinue(shouldContinue: true, extraRounds: 25, unlimited: true)
+                        }
+                        .buttonStyle(.bordered)
+                        .font(.caption)
+                        Button("停止", role: .destructive) {
+                            vm.decideContinue(shouldContinue: false)
+                        }
+                        .buttonStyle(.bordered)
+                        .font(.caption)
+                    }
+                }
+                .padding(.vertical, 6)
+            }
+
+            if vm.rejected > 0 {
+                let summary = [
+                    ("datacenter", "机房"),
+                    ("high_risk", "高风险"),
+                    ("dead", "死节点"),
+                    ("unstable", "漂移"),
+                    ("country_mismatch", "国家不符"),
+                    ("isp_mismatch", "运营商不符"),
+                    ("blacklist", "黑名单")
+                ].compactMap { k, lbl in
+                    let c = vm.verdictCounts[k, default: 0]
+                    return c > 0 ? "\(lbl) \(c)" : nil
+                }.joined(separator: " · ")
+                if !summary.isEmpty {
+                    Text("已淘汰 \(vm.rejected)：\(summary)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 }
             }
 
@@ -279,11 +343,34 @@ private struct LockedSectionView: View {
                         TagBadge(text: vm.driftStatusText, tint: vm.driftStatusText.contains("漂移") ? .red : .teal)
                     }
 
+                    if let unlocks = locked.unlocks, !unlocks.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(unlocks) { u in
+                                    let icon = u.status == "unlocked" ? "✓" : (u.status == "originals_only" ? "◐" : (u.status == "blocked" ? "✕" : "?"))
+                                    let tint: Color = u.status == "unlocked" ? .green : (u.status == "originals_only" ? .orange : (u.status == "blocked" ? .red : .gray))
+                                    TagBadge(text: "\(u.service) \(icon)\(u.region.map { " \($0)" } ?? "")", tint: tint)
+                                }
+                            }
+                        }
+                    }
+
                     if vm.lockedPool.count > 1 {
+                        HStack {
+                            Text("节点池 (\(vm.lockedPool.count))").font(.caption2).foregroundStyle(.secondary)
+                            Spacer()
+                            Button(vm.isCheckingPoolHealth ? "测活中…" : "批量测活") {
+                                Task { await vm.checkPoolHealth() }
+                            }
+                            .font(.caption2)
+                            .disabled(vm.isCheckingPoolHealth)
+                        }
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
                                 ForEach(vm.lockedPool) { item in
-                                    Button("\(CountryCatalog.flagEmoji(item.countryCode)) \(item.ip)") {
+                                    let h = vm.poolHealth[item.id]
+                                    let hTag = h == "ok" ? " ✓" : (h == "drifted" ? " ⚠" : (h == "offline" ? " ✕" : ""))
+                                    Button("\(CountryCatalog.flagEmoji(item.countryCode)) \(item.ip)\(hTag)") {
                                         Task { await vm.activatePoolNode(item) }
                                     }
                                     .font(.caption2.monospaced())
@@ -325,9 +412,18 @@ private struct LockedSectionView: View {
 
                 HStack {
                     Button {
+                        Task { await vm.runUnlockCheck() }
+                    } label: {
+                        Label(vm.isCheckingUnlocks ? "检测中" : "解锁检测", systemImage: "play.tv")
+                            .font(.caption)
+                    }
+                    .disabled(vm.isCheckingUnlocks)
+                    Spacer()
+                    Button {
                         Task { await vm.runSpeedTest() }
                     } label: {
-                        Label(vm.isSpeedTesting ? "测速中…" : "一键测速", systemImage: "speedometer")
+                        Label(vm.isSpeedTesting ? "测速中" : "一键测速", systemImage: "speedometer")
+                            .font(.caption)
                     }
                     .disabled(vm.isSpeedTesting)
                     Spacer()
@@ -335,6 +431,7 @@ private struct LockedSectionView: View {
                         Task { await vm.verifyLockedIpDrift() }
                     } label: {
                         Label("复测防漂移", systemImage: "arrow.triangle.2.circlepath")
+                            .font(.caption)
                     }
                 }
 

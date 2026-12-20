@@ -78,6 +78,167 @@ public actor ResidentialScreener {
         return await ProxyTunnelProbe.httpsDownloadBenchmark(via: session)
     }
 
+    public func checkUnlocks(proxy: ProxyEndpoint) async -> [UnlockCheckItem] {
+        guard let bridge = try? await LocalProxyBridge.start(upstream: proxy) else {
+            return []
+        }
+        let session = bridge.makeURLSession(timeoutSeconds: 10.0)
+        defer {
+            session.invalidateAndCancel()
+            bridge.stop()
+        }
+
+        let blockedAi: Set<String> = ["CN", "HK", "MO", "RU", "BY", "KP", "IR", "SY", "CU"]
+        let uaHeaders = [
+            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
+            "Accept-Language": "en-US,en;q=0.9"
+        ]
+
+        async let gptTask = Self.probeChatGpt(via: session, uaHeaders: uaHeaders, blockedAi: blockedAi)
+        async let claudeTask = Self.probeClaude(via: session, uaHeaders: uaHeaders, blockedAi: blockedAi)
+        async let netflixTask = Self.probeNetflix(via: session, uaHeaders: uaHeaders)
+        async let tiktokTask = Self.probeTikTok(via: session, uaHeaders: uaHeaders)
+        async let ytTask = Self.probeYouTube(via: session, uaHeaders: uaHeaders)
+        async let cfTask = Self.probeCloudflare(via: session)
+
+        return await [gptTask, claudeTask, netflixTask, tiktokTask, ytTask, cfTask]
+    }
+
+    private static func parseTrace(_ body: String, key: String) -> String? {
+        let prefix = "\(key)="
+        for raw in body.split(separator: "\n") {
+            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.lowercased().hasPrefix(prefix.lowercased()) {
+                let val = String(line.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                return val.isEmpty ? nil : val
+            }
+        }
+        return nil
+    }
+
+    private static func firstCapture(_ text: String, pattern: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        guard let match = regex.firstMatch(in: text, range: range),
+              match.numberOfRanges >= 2,
+              let capRange = Range(match.range(at: 1), in: text) else {
+            return nil
+        }
+        return String(text[capRange]).uppercased()
+    }
+
+    private static func probeChatGpt(via session: URLSession, uaHeaders: [String: String], blockedAi: Set<String>) async -> UnlockCheckItem {
+        let trace = try? await ProxyTunnelProbe.httpsGet(via: session, targetHost: "chatgpt.com", path: "/cdn-cgi/trace")
+        let api = try? await ProxyTunnelProbe.httpsGet(via: session, targetHost: "ios.chat.openai.com", path: "/public-api/mobile/server_status/v1", extraHeaders: uaHeaders)
+        let loc = trace.flatMap { parseTrace($0.body, key: "loc")?.uppercased() }
+        let ms = (api ?? trace)?.elapsedMs ?? 0
+        if let loc, blockedAi.contains(loc) {
+            return UnlockCheckItem(service: "ChatGPT", status: "blocked", region: loc, summary: "不支持地区 (\(loc))", latencyMs: ms)
+        }
+        if let api {
+            if api.statusCode == 403 || api.statusCode == 451 {
+                return UnlockCheckItem(service: "ChatGPT", status: "blocked", region: loc, summary: "访问被拦截 (\(api.statusCode))", latencyMs: ms)
+            }
+            if api.statusCode == 200 {
+                if api.body.lowercased().contains("unsupported_country") {
+                    return UnlockCheckItem(service: "ChatGPT", status: "blocked", region: loc, summary: "不支持地区", latencyMs: ms)
+                }
+                return UnlockCheckItem(service: "ChatGPT", status: "unlocked", region: loc, summary: loc.map { "完整解锁 (\($0))" } ?? "完整解锁", latencyMs: ms)
+            }
+        }
+        if let trace, trace.statusCode == 200, let loc {
+            return UnlockCheckItem(service: "ChatGPT", status: "unlocked", region: loc, summary: "可用 (\(loc))", latencyMs: ms)
+        }
+        return UnlockCheckItem(service: "ChatGPT", status: "unknown", region: loc, summary: "状态未知", latencyMs: ms)
+    }
+
+    private static func probeClaude(via session: URLSession, uaHeaders: [String: String], blockedAi: Set<String>) async -> UnlockCheckItem {
+        let trace = try? await ProxyTunnelProbe.httpsGet(via: session, targetHost: "claude.ai", path: "/cdn-cgi/trace")
+        let login = try? await ProxyTunnelProbe.httpsGet(via: session, targetHost: "claude.ai", path: "/login", extraHeaders: uaHeaders)
+        let loc = trace.flatMap { parseTrace($0.body, key: "loc")?.uppercased() }
+        let ms = (login ?? trace)?.elapsedMs ?? 0
+        if let loc, blockedAi.contains(loc) {
+            return UnlockCheckItem(service: "Claude", status: "blocked", region: loc, summary: "不支持地区 (\(loc))", latencyMs: ms)
+        }
+        if let login {
+            if login.statusCode == 403 || login.statusCode == 451 {
+                return UnlockCheckItem(service: "Claude", status: "blocked", region: loc, summary: "访问受限 (\(login.statusCode))", latencyMs: ms)
+            }
+            let lower = login.body.lowercased()
+            if lower.contains("app-unavailable-in-region") || lower.contains("unavailable in your region") {
+                return UnlockCheckItem(service: "Claude", status: "blocked", region: loc, summary: "不支持地区", latencyMs: ms)
+            }
+            if (200..<400).contains(login.statusCode) {
+                return UnlockCheckItem(service: "Claude", status: "unlocked", region: loc, summary: loc.map { "完整解锁 (\($0))" } ?? "完整解锁", latencyMs: ms)
+            }
+        }
+        if let trace, trace.statusCode == 200, let loc {
+            return UnlockCheckItem(service: "Claude", status: "unlocked", region: loc, summary: "可用 (\(loc))", latencyMs: ms)
+        }
+        return UnlockCheckItem(service: "Claude", status: "unknown", region: loc, summary: "状态未知", latencyMs: ms)
+    }
+
+    private static func probeNetflix(via session: URLSession, uaHeaders: [String: String]) async -> UnlockCheckItem {
+        guard let nonOrig = try? await ProxyTunnelProbe.httpsGet(via: session, targetHost: "www.netflix.com", path: "/title/81280792", extraHeaders: uaHeaders) else {
+            return UnlockCheckItem(service: "Netflix", status: "unknown", region: nil, summary: "超时", latencyMs: 0)
+        }
+        var region = firstCapture(nonOrig.body, pattern: #""country"\s*:\s*"([A-Za-z]{2})""#)
+        if nonOrig.statusCode == 200 {
+            return UnlockCheckItem(service: "Netflix", status: "unlocked", region: region, summary: region.map { "完整解锁 (\($0))" } ?? "完整解锁", latencyMs: nonOrig.elapsedMs)
+        }
+        if nonOrig.statusCode == 404 || nonOrig.statusCode == 403 {
+            if let orig = try? await ProxyTunnelProbe.httpsGet(via: session, targetHost: "www.netflix.com", path: "/title/80018499", extraHeaders: uaHeaders) {
+                region = region ?? firstCapture(orig.body, pattern: #""country"\s*:\s*"([A-Za-z]{2})""#)
+                if orig.statusCode == 200 {
+                    return UnlockCheckItem(service: "Netflix", status: "originals_only", region: region, summary: region.map { "仅自制剧 (\($0))" } ?? "仅自制剧", latencyMs: orig.elapsedMs)
+                }
+            }
+            return UnlockCheckItem(service: "Netflix", status: "blocked", region: region, summary: "未解锁", latencyMs: nonOrig.elapsedMs)
+        }
+        return UnlockCheckItem(service: "Netflix", status: "unknown", region: region, summary: "HTTP \(nonOrig.statusCode)", latencyMs: nonOrig.elapsedMs)
+    }
+
+    private static func probeTikTok(via session: URLSession, uaHeaders: [String: String]) async -> UnlockCheckItem {
+        guard let res = try? await ProxyTunnelProbe.httpsGet(via: session, targetHost: "www.tiktok.com", path: "/", extraHeaders: uaHeaders) else {
+            return UnlockCheckItem(service: "TikTok", status: "unknown", region: nil, summary: "超时", latencyMs: 0)
+        }
+        let region = firstCapture(res.body, pattern: #""region"\s*:\s*"([A-Za-z]{2})""#)
+        if res.statusCode == 403 || region == "CN" || region == "HK" {
+            return UnlockCheckItem(service: "TikTok", status: "blocked", region: region, summary: "地区受限", latencyMs: res.elapsedMs)
+        }
+        if let region {
+            return UnlockCheckItem(service: "TikTok", status: "unlocked", region: region, summary: "解锁 (\(region))", latencyMs: res.elapsedMs)
+        }
+        if res.statusCode == 200 {
+            return UnlockCheckItem(service: "TikTok", status: "unlocked", region: nil, summary: "可访问", latencyMs: res.elapsedMs)
+        }
+        return UnlockCheckItem(service: "TikTok", status: "unknown", region: nil, summary: "HTTP \(res.statusCode)", latencyMs: res.elapsedMs)
+    }
+
+    private static func probeYouTube(via session: URLSession, uaHeaders: [String: String]) async -> UnlockCheckItem {
+        guard let res = try? await ProxyTunnelProbe.httpsGet(via: session, targetHost: "www.youtube.com", path: "/premium", extraHeaders: uaHeaders) else {
+            return UnlockCheckItem(service: "YouTube", status: "unknown", region: nil, summary: "超时", latencyMs: 0)
+        }
+        let region = firstCapture(res.body, pattern: #""(?:countryCode|GL)"\s*:\s*"([A-Za-z]{2})""#)
+        if res.body.lowercased().contains("youtube premium is not available") {
+            return UnlockCheckItem(service: "YouTube", status: "blocked", region: region, summary: "Premium 不可用", latencyMs: res.elapsedMs)
+        }
+        if res.statusCode == 200 {
+            return UnlockCheckItem(service: "YouTube", status: "unlocked", region: region, summary: region.map { "Premium 可用 (\($0))" } ?? "Premium 可用", latencyMs: res.elapsedMs)
+        }
+        return UnlockCheckItem(service: "YouTube", status: "unknown", region: region, summary: "HTTP \(res.statusCode)", latencyMs: res.elapsedMs)
+    }
+
+    private static func probeCloudflare(via session: URLSession) async -> UnlockCheckItem {
+        guard let res = try? await ProxyTunnelProbe.httpsGet(via: session, targetHost: "www.cloudflare.com", path: "/cdn-cgi/trace"), res.statusCode == 200 else {
+            return UnlockCheckItem(service: "Cloudflare", status: "unknown", region: nil, summary: "超时", latencyMs: 0)
+        }
+        let loc = parseTrace(res.body, key: "loc")?.uppercased()
+        let colo = parseTrace(res.body, key: "colo")?.uppercased()
+        let parts = [loc, colo].compactMap { $0 }
+        return UnlockCheckItem(service: "Cloudflare", status: "unlocked", region: loc, summary: parts.isEmpty ? "可达" : parts.joined(separator: " · "), latencyMs: res.elapsedMs)
+    }
+
     public func analyze(
         proxy: ProxyEndpoint,
         config: HuntConfig,
