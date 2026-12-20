@@ -152,7 +152,7 @@ a:hover{text-decoration:underline}
     <div class="brand">
       <div class="logo">UR</div>
       <div>
-        <h1>URHomeProxy 家宽优选代理 <span style="font-size:11px;font-weight:700;padding:2px 7px;border-radius:999px;background:var(--ac-soft);color:var(--ac)">v1.1.0</span></h1>
+        <h1>URHomeProxy 家宽优选代理 <span style="font-size:11px;font-weight:700;padding:2px 7px;border-radius:999px;background:var(--ac-soft);color:var(--ac)">v1.1.1</span></h1>
         <small>流式深翻页 · 多账号并发 · 收藏秒回连 · 防泄漏熔断 · Windows &amp; iOS 全平台直连</small>
       </div>
     </div>
@@ -175,12 +175,32 @@ a:hover{text-decoration:underline}
 
         <div id="accDisconnected">
           <div class="tabs">
-            <button class="tab active" onclick="switchAuthTab('code', this)">授权码登录（推荐）</button>
+            <button class="tab active" onclick="switchAuthTab('password', this)">账号密码</button>
+            <button class="tab" onclick="switchAuthTab('code', this)">授权码</button>
             <button class="tab" onclick="switchAuthTab('apikey', this)">API Key</button>
-            <button class="tab" onclick="switchAuthTab('guest', this)">访客试用</button>
+            <button class="tab" onclick="switchAuthTab('guest', this)">访客</button>
           </div>
 
-          <div id="authTab-code">
+          <div id="authTab-password">
+            <p class="sub" style="margin-top:0">
+              使用 <a href="https://ur.io/app" target="_blank">ur.io</a> 邮箱/用户名和密码登录（官方接口 <code>/auth/login-with-password</code>，自动换取长期 API Key）：
+            </p>
+            <div class="row" style="margin-bottom:8px">
+              <input id="pwUserInput" placeholder="邮箱或用户名..." autocomplete="username" />
+            </div>
+            <div class="row">
+              <input id="pwPassInput" type="password" placeholder="密码..." autocomplete="current-password" />
+              <button class="primary" onclick="loginWithPassword()">登录</button>
+            </div>
+            <div style="margin-top:8px">
+              <label class="check">
+                <input type="checkbox" id="persistPwApiKey" checked />
+                <span>自动换取长期 API Key 并使用 Windows DPAPI 本地加密保存</span>
+              </label>
+            </div>
+          </div>
+
+          <div id="authTab-code" style="display:none">
             <p class="sub" style="margin-top:0">
               前往 <a href="https://ur.io/app/account/settings" target="_blank">ur.io 账号设置页</a> 生成一次性授权码并粘贴（免费版即支持）：
             </p>
@@ -440,18 +460,22 @@ a:hover{text-decoration:underline}
           <!-- iOS & Multi-client Export -->
           <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border)">
             <div class="card-h" style="margin-bottom:6px">
-              <h2 style="font-size:14px">📱 iOS / 多客户端一键导入</h2>
-              <button class="sm" onclick="openQrModal('shadowrocket')">小火箭扫码导入</button>
+              <h2 style="font-size:14px">📱 iPhone / 多客户端一键导入</h2>
+              <button class="sm" onclick="openQrModal('shadowrocket')">扫码导入</button>
             </div>
             <div class="export-grid">
-              <button class="primary sm" onclick="openShadowrocket()">🚀 一键导入小火箭 (iOS)</button>
-              <button class="sm" onclick="copyExport('https_url')">📋 复制 HTTPS 代理</button>
-              <button class="sm" onclick="copyExport('clash_yaml')">📋 复制 Clash 配置</button>
+              <button class="primary sm" onclick="openShadowrocket()">🚀 小火箭一键/扫码</button>
+              <button class="sm" onclick="openQrModal('sr_sub')">📦 小火箭订阅扫码</button>
+              <button class="sm" onclick="openStashOrClash()">⚡ Stash / Clash 导入</button>
+              <button class="sm" onclick="openWifiGuideModal()">📶 iPhone Wi-Fi / PAC</button>
+              <button class="sm" onclick="copyExport('shadowrocket_uri')">📋 复制小火箭节点</button>
+              <button class="sm" onclick="copyExport('http_url')">📋 复制 HTTP 代理</button>
+              <button class="sm" onclick="copyExport('clash_yaml')">📋 复制 Clash YAML</button>
               <button class="sm" onclick="copyExport('surge_line')">📋 复制 Surge 节点</button>
               <button class="sm" onclick="copyExport('loon_line')">📋 复制 Loon 节点</button>
               <button class="sm" onclick="copyExport('qx_line')">📋 复制 Quantumult X</button>
               <button class="sm" onclick="downloadSub('clash.yaml')">⬇ 下载 Clash YAML</button>
-              <button class="sm" onclick="downloadSub('profile.mobileconfig')">⬇ 下载 iOS 描述文件</button>
+              <button class="sm" onclick="downloadSub('shadowrocket.txt')">⬇ 下载 Base64 订阅</button>
             </div>
           </div>
         </div>
@@ -476,11 +500,34 @@ a:hover{text-decoration:underline}
       <h2 id="qrTitle">扫码连接</h2>
       <button class="sm" onclick="closeQrModal()">关闭</button>
     </div>
+    <div class="tabs" id="qrTabs" style="margin-bottom:10px">
+      <button class="tab" data-qrmode="shadowrocket" onclick="openQrModal('shadowrocket')">小火箭节点</button>
+      <button class="tab" data-qrmode="sr_sub" onclick="openQrModal('sr_sub')">订阅码</button>
+      <button class="tab" data-qrmode="clash_sub" onclick="openQrModal('clash_sub')">Clash/Stash</button>
+      <button class="tab" data-qrmode="mobile" onclick="openQrModal('mobile')">控制台</button>
+    </div>
     <p id="qrDesc" class="sub" style="margin:0"></p>
     <div class="qr-wrap" id="qrCanvas"></div>
-    <input id="qrUrlText" readonly style="font-family:var(--mono);font-size:12px" />
+    <textarea id="qrUrlText" readonly rows="3" style="font-family:var(--mono);font-size:11.5px;resize:none"></textarea>
     <div class="row" style="margin-top:10px;justify-content:flex-end">
+      <button class="sm" id="qrOpenBtn" style="display:none" onclick="openQrDeepLink()">直接拉起 App</button>
       <button class="primary sm" onclick="copyText(document.getElementById('qrUrlText').value)">复制链接</button>
+    </div>
+  </div>
+</div>
+
+<!-- Manual Copy / Wi-Fi PAC Modal -->
+<div id="infoModal" class="modal-mask" onclick="if(event.target===this)closeInfoModal()">
+  <div class="modal">
+    <div class="card-h">
+      <h2 id="infoTitle">提示</h2>
+      <button class="sm" onclick="closeInfoModal()">关闭</button>
+    </div>
+    <div id="infoBody" class="sub" style="margin-bottom:10px;white-space:pre-wrap"></div>
+    <textarea id="infoText" readonly rows="5" style="font-family:var(--mono);font-size:12px"></textarea>
+    <div class="row" style="margin-top:10px;justify-content:flex-end">
+      <button class="primary sm" onclick="selectInfoText()">全选文本</button>
+      <button class="sm" onclick="copyText(document.getElementById('infoText').value)">尝试复制</button>
     </div>
   </div>
 </div>
@@ -493,6 +540,8 @@ let appState = null;
 let countriesData = [];
 let ispMap = {};
 let exportsCache = null;
+let lastExportNodeId = null;
+let currentQrDeepLink = '';
 
 // Theme
 (function initTheme(){
@@ -541,9 +590,22 @@ function formatBytes(b){
 }
 
 function switchAuthTab(tab, btn){
-  ['code','apikey','guest'].forEach(t => document.getElementById('authTab-'+t).style.display = t===tab ? 'block' : 'none');
-  document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+  ['password','code','apikey','guest'].forEach(t => document.getElementById('authTab-'+t).style.display = t===tab ? 'block' : 'none');
+  document.querySelectorAll('#accDisconnected .tab').forEach(b => b.classList.remove('active'));
   btn.classList.add('active');
+}
+
+async function loginWithPassword(){
+  const user_auth = document.getElementById('pwUserInput').value.trim();
+  const password = document.getElementById('pwPassInput').value;
+  const persist = document.getElementById('persistPwApiKey').checked;
+  if(!user_auth || !password) return toast('请输入账号和密码');
+  try{
+    await api('/api/auth/password-login','POST',{ user_auth, password, persist_as_api_key: persist });
+    document.getElementById('pwPassInput').value = '';
+    toast('URnetwork 账号已连接');
+    await refreshState();
+  }catch(e){ toast('登录失败：' + e.message); }
 }
 
 async function loginWithCode(){
@@ -911,44 +973,148 @@ async function saveProxySettings(){
   }catch(e){ toast('保存失败：' + e.message); }
 }
 
-async function fetchExports(){
+async function fetchExports(force=false){
+  if(!force && exportsCache) return exportsCache;
   exportsCache = await api('/api/export');
   return exportsCache;
 }
 
-async function copyExport(key){
-  try{
-    const ex = await fetchExports();
-    await copyText(ex[key] || '');
-  }catch(e){ toast('导出失败：' + e.message); }
+function prefetchExports(nodeId){
+  if(!nodeId){ exportsCache = null; lastExportNodeId = null; return; }
+  if(nodeId === lastExportNodeId && exportsCache) return;
+  lastExportNodeId = nodeId;
+  api('/api/export').then(ex => { exportsCache = ex; }).catch(()=>{});
 }
 
-async function openShadowrocket(){
-  try{
-    const ex = await fetchExports();
-    const link = ex.shadowrocket_deeplink;
-    if(/iPhone|iPad|iPod/i.test(navigator.userAgent)){
-      window.location.href = link;
+function copyExport(key){
+  // Use cached export synchronously so iOS Safari preserves user-gesture clipboard permission!
+  if(exportsCache && exportsCache[key]){
+    copyText(exportsCache[key]);
+    return;
+  }
+  fetchExports(true).then(ex => {
+    const val = ex[key] || '';
+    if(!val) return toast('当前格式暂无数据');
+    copyText(val);
+  }).catch(e => toast('导出失败：' + e.message));
+}
+
+function openShadowrocket(){
+  const isIos = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+  if(isIos && exportsCache?.shadowrocket_deeplink){
+    window.location.href = exportsCache.shadowrocket_deeplink;
+    return;
+  }
+  fetchExports(true).then(ex => {
+    if(isIos){
+      window.location.href = ex.shadowrocket_deeplink;
     } else {
       openQrModal('shadowrocket');
     }
-  }catch(e){ toast('生成小火箭链接失败：' + e.message); }
+  }).catch(e => toast('生成小火箭链接失败：' + e.message));
+}
+
+function openStashOrClash(){
+  const isIos = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+  if(isIos && exportsCache?.stash_deeplink){
+    window.location.href = exportsCache.stash_deeplink;
+    return;
+  }
+  fetchExports(true).then(ex => {
+    if(isIos && ex.stash_deeplink){
+      window.location.href = ex.stash_deeplink;
+    } else {
+      openQrModal('clash_sub');
+    }
+  }).catch(e => toast('生成 Clash/Stash 订阅失败：' + e.message));
 }
 
 function downloadSub(file){
   if(!appState?.sub_base) return;
-  window.open(appState.sub_base + '/' + file, '_blank');
+  window.open(appState.sub_base + '/' + file + '?download=1', '_blank');
 }
 
-async function copyText(txt){
+function openWifiGuideModal(){
+  const lanProxy = exportsCache?.lan_http_proxy || (appState?.lan_ip ? `${appState.lan_ip}:${appState.preferences.proxy_port}` : `电脑IP:${appState?.preferences?.proxy_port || 18790}`);
+  const pacUrl = exportsCache?.pac_url || appState?.pac_url || '';
+  const lanOn = !!appState?.preferences?.lan_share;
+  document.getElementById('infoTitle').textContent = '📶 iPhone Wi-Fi 代理 / PAC 设置指引';
+  document.getElementById('infoBody').textContent =
+    (lanOn ? '✅ 已开启局域网共享。' : '⚠ 请先展开上方「代理端口 / 防泄漏保护」勾选「允许局域网设备（iPhone）直连」并保存设置。') +
+    '\n普通 iPhone 不支持企业受监管 .mobileconfig 描述文件，请直接在 iPhone：\n' +
+    '设置 → Wi-Fi → 当前 Wi-Fi 右侧 ⓘ → 配置代理 → 选「自动」填入下方 PAC 地址，或选「手动」填入服务器和端口：\n' +
+    `服务器: ${lanProxy.split(':')[0]}   端口: ${lanProxy.split(':')[1] || 18790}\n` +
+    '（如连不上，请检查 Windows 防火墙是否放行 18789 / 18790 端口）';
+  document.getElementById('infoText').value = pacUrl || lanProxy;
+  document.getElementById('infoModal').classList.add('open');
+}
+
+function closeInfoModal(){ document.getElementById('infoModal').classList.remove('open'); }
+function selectInfoText(){
+  const el = document.getElementById('infoText');
+  el.focus(); el.select();
+  try { el.setSelectionRange(0, el.value.length); } catch {}
+}
+
+function fallbackExecCopy(txt){
   try{
-    await navigator.clipboard.writeText(txt);
-    toast('已复制到剪贴板');
-  }catch{
     const ta = document.createElement('textarea');
-    ta.value = txt; document.body.appendChild(ta); ta.select();
-    document.execCommand('copy'); document.body.removeChild(ta);
+    ta.value = txt;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '0';
+    ta.style.left = '-9999px';
+    ta.style.fontSize = '16px';
+    ta.contentEditable = 'true';
+    ta.readOnly = false;
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange(0, txt.length);
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  }catch{
+    return false;
+  }
+}
+
+function copyText(txt){
+  if(!txt) return toast('没有可复制的内容');
+  // Try synchronous execCommand first on non-secure HTTP contexts (e.g. iPhone Safari over LAN)
+  if(!window.isSecureContext){
+    if(fallbackExecCopy(txt)){
+      toast('已复制到剪贴板');
+      return;
+    }
+    document.getElementById('infoTitle').textContent = '请手动长按复制';
+    document.getElementById('infoBody').textContent = '当前浏览器限制自动剪贴板写入（HTTP 局域网），请点击「全选文本」后长按复制：';
+    document.getElementById('infoText').value = txt;
+    document.getElementById('infoModal').classList.add('open');
+    setTimeout(selectInfoText, 120);
+    return;
+  }
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(txt).then(()=>{
+      toast('已复制到剪贴板');
+    }).catch(()=>{
+      if(fallbackExecCopy(txt)) toast('已复制到剪贴板');
+      else {
+        document.getElementById('infoTitle').textContent = '请手动长按复制';
+        document.getElementById('infoBody').textContent = '自动复制失败，请全选下方内容后复制：';
+        document.getElementById('infoText').value = txt;
+        document.getElementById('infoModal').classList.add('open');
+        setTimeout(selectInfoText, 120);
+      }
+    });
+  } else if(fallbackExecCopy(txt)){
     toast('已复制到剪贴板');
+  } else {
+    document.getElementById('infoTitle').textContent = '请手动长按复制';
+    document.getElementById('infoBody').textContent = '自动复制失败，请全选下方内容后复制：';
+    document.getElementById('infoText').value = txt;
+    document.getElementById('infoModal').classList.add('open');
+    setTimeout(selectInfoText, 120);
   }
 }
 
@@ -1043,6 +1209,7 @@ function renderState(s){
 
   const db = document.getElementById('driftBadge');
   if(!locked){
+    prefetchExports(null);
     db.textContent = '未连接'; db.className = 'badge';
   } else if(ps.drift_status && ps.drift_status.startsWith('drifted:')){
     db.textContent = '⚠ 出口漂移'; db.className = 'badge err';
@@ -1054,6 +1221,7 @@ function renderState(s){
   }
 
   if(locked){
+    prefetchExports(locked.id);
     const ksBanner = document.getElementById('killSwitchBanner');
     ksBanner.style.display = (ps.kill_switch_enabled && ps.kill_switch_tripped) ? 'block' : 'none';
     if(ps.kill_switch_reason) document.getElementById('killSwitchText').textContent = '🛡 防泄漏熔断已触发：' + ps.kill_switch_reason;
@@ -1129,7 +1297,7 @@ function connectSse(){
   };
 }
 
-// Minimal Pure-JS Offline QR Matrix (Byte mode, QR v1-v10, ECC-L)
+// Minimal Pure-JS Offline QR Matrix (Byte mode, QR v1-v20, ECC-L, up to 858 bytes)
 const QR = (function(){
   const EXP=new Uint8Array(512), LOG=new Uint8Array(256);
   for(let i=0,x=1;i<255;i++){ EXP[i]=x; LOG[x]=i; x=(x<<1)^(x>=128?0x11d:0); }
@@ -1147,18 +1315,21 @@ const QR = (function(){
     1:[26,7,1,19,0,0,[]], 2:[44,10,1,34,0,0,[6,18]], 3:[70,15,1,55,0,0,[6,22]],
     4:[100,20,1,80,0,0,[6,26]], 5:[134,26,1,108,0,0,[6,30]], 6:[172,18,2,68,0,0,[6,34]],
     7:[196,20,2,78,0,0,[6,22,38]], 8:[242,24,2,97,0,0,[6,24,42]], 9:[292,30,2,116,0,0,[6,26,46]],
-    10:[346,18,2,68,2,69,[6,28,50]]
+    10:[346,18,2,68,2,69,[6,28,50]], 11:[404,20,4,81,0,0,[6,30,54]], 12:[466,24,2,92,2,93,[6,32,58]],
+    13:[532,26,4,107,0,0,[6,34,62]], 14:[581,30,3,115,1,116,[6,26,46,66]], 15:[655,22,5,87,1,88,[6,26,48,70]],
+    16:[733,24,5,98,1,99,[6,26,50,74]], 17:[815,28,1,107,5,108,[6,30,54,78]], 18:[901,30,5,120,1,121,[6,30,56,82]],
+    19:[991,28,3,113,4,114,[6,30,58,86]], 20:[1085,28,3,107,5,108,[6,34,62,90]]
   };
   function encode(text){
     const bytes = new TextEncoder().encode(text);
     let ver = 1;
-    while(ver <= 10){
+    while(ver <= 20){
       const cap = V[ver][2]*V[ver][3] + V[ver][4]*V[ver][5];
       const hdrBytes = ver < 10 ? 2 : 3;
       if(bytes.length + hdrBytes <= cap) break;
       ver++;
     }
-    if(ver > 10) return null;
+    if(ver > 20) return null;
     const [, ecPer, b1, d1, b2, d2, align] = V[ver];
     const cap = b1*d1 + b2*d2;
     const bits = [];
@@ -1231,7 +1402,7 @@ const QR = (function(){
   function toSvg(text, px=220){
     const m = encode(text);
     if(!m) return `<div style="color:#333;padding:12px">链接较长，请直接点击下方复制链接按钮</div>`;
-    const sz = m.length, q = 3, tot = sz + q*2;
+    const sz = m.length, q = 4, tot = sz + q*2;
     let d = '';
     for(let r=0;r<sz;r++) for(let c=0;c<sz;c++) if(m[r][c]) d += `M${c+q},${r+q}h1v1h-1z`;
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${px}" height="${px}" viewBox="0 0 ${tot} ${tot}"><rect width="${tot}" height="${tot}" fill="#fff"/><path d="${d}" fill="#0f172a"/></svg>`;
@@ -1239,29 +1410,56 @@ const QR = (function(){
   return { toSvg };
 })();
 
+function openQrDeepLink(){
+  if(currentQrDeepLink) window.location.href = currentQrDeepLink;
+}
+
 async function openQrModal(mode){
   const modal = document.getElementById('qrModal');
   const title = document.getElementById('qrTitle');
   const desc = document.getElementById('qrDesc');
   const canvas = document.getElementById('qrCanvas');
   const inp = document.getElementById('qrUrlText');
+  const openBtn = document.getElementById('qrOpenBtn');
+
+  document.querySelectorAll('#qrTabs .tab').forEach(b => b.classList.toggle('active', b.dataset.qrmode === mode));
+  currentQrDeepLink = '';
+  openBtn.style.display = 'none';
 
   if(mode === 'mobile'){
     if(!appState?.mobile_url) return toast('未检测到局域网 IP');
-    if(!appState.preferences.lan_share){
-      toast('提示：请在代理设置中开启「局域网共享」并重启程序以允许手机访问');
-    }
     title.textContent = '📱 iPhone 扫码打开手机控制台';
-    desc.textContent = '与电脑连接同一 Wi-Fi 后，用 iPhone 相机扫码在 Safari 打开（建议点底部分享 -> 添加到主屏幕）。';
+    desc.textContent = '与电脑同一 Wi-Fi 后用 iPhone 相机扫码打开（Web 控制台默认监听局域网；若打不开请放行 Windows 防火墙 TCP 18789）。';
     inp.value = appState.mobile_url;
-    canvas.innerHTML = QR.toSvg(appState.mobile_url, 220);
+    canvas.innerHTML = QR.toSvg(appState.mobile_url, 240);
   } else {
     try{
-      const ex = await fetchExports();
-      title.textContent = '🚀 小火箭 (Shadowrocket) 扫码导入';
-      desc.textContent = '打开 iPhone 小火箭点击左上角扫一扫，立即导入已锁定的家宽节点并直连！';
-      inp.value = ex.shadowrocket_deeplink;
-      canvas.innerHTML = QR.toSvg(ex.shadowrocket_deeplink, 220);
+      const ex = await fetchExports(true);
+      if(mode === 'sr_sub'){
+        const qrText = ex.shadowrocket_sub_qr || '';
+        if(!qrText) return toast('未获取到订阅地址');
+        title.textContent = '📦 小火箭订阅扫码导入';
+        desc.textContent = '打开 iPhone 小火箭扫一扫添加订阅（自动聚合全部锁定节点；需与电脑在同一 Wi-Fi 并放行 TCP 18789）。';
+        inp.value = ex.shadowrocket_sub_url || qrText;
+        canvas.innerHTML = QR.toSvg(qrText, 240);
+        currentQrDeepLink = ex.shadowrocket_sub_deeplink || '';
+      } else if(mode === 'clash_sub'){
+        const subUrl = ex.clash_sub_url || (appState?.sub_base ? appState.sub_base + '/clash.yaml' : '');
+        if(!subUrl) return toast('未获取到 Clash/Stash 订阅地址');
+        title.textContent = '⚡ Stash / Clash 订阅导入';
+        desc.textContent = '复制订阅 URL 填入 Stash / Clash / Mihomo，或在 iPhone Safari 点「直接拉起 App」。';
+        inp.value = subUrl;
+        canvas.innerHTML = QR.toSvg(subUrl, 240);
+        currentQrDeepLink = ex.stash_deeplink || ex.clash_deeplink || '';
+      } else {
+        const uri = ex.shadowrocket_uri || ex.uri;
+        title.textContent = '🚀 小火箭 (Shadowrocket) 节点扫码';
+        desc.textContent = '打开 iPhone 小火箭左上角「扫一扫」直接识别（已改用 URL-Safe Base64 无截断格式，无需局域网直连即可导入）。';
+        inp.value = uri;
+        canvas.innerHTML = QR.toSvg(uri, 240);
+        currentQrDeepLink = ex.shadowrocket_deeplink || '';
+      }
+      if(currentQrDeepLink) openBtn.style.display = 'inline-flex';
     }catch(e){ return toast('请先锁定一个家宽节点'); }
   }
   modal.classList.add('open');

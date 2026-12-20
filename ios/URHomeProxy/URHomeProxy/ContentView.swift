@@ -18,7 +18,7 @@ struct ContentView: View {
                 FavoritesSectionView()
                 LogsSectionView()
             }
-            .navigationTitle("URHomeProxy v1.1")
+            .navigationTitle("URHomeProxy v1.1.1")
             .sheet(isPresented: $showAuthSheet) { AuthSheetView() }
             .sheet(isPresented: $showCountryPicker) { CountryPickerSheet() }
             .sheet(isPresented: $showExportSheet) {
@@ -473,7 +473,9 @@ private struct TagBadge: View {
 private struct AuthSheetView: View {
     @EnvironmentObject var vm: AppViewModel
     @Environment(\.dismiss) var dismiss
-    @State private var mode = 0
+    @State private var mode = 3
+    @State private var userAuth = ""
+    @State private var password = ""
     @State private var code = ""
     @State private var apiKey = ""
     @State private var saveAsApiKey = true
@@ -483,13 +485,31 @@ private struct AuthSheetView: View {
         NavigationStack {
             Form {
                 Picker("登录方式", selection: $mode) {
+                    Text("密码").tag(3)
                     Text("授权码").tag(0)
                     Text("API Key").tag(1)
-                    Text("自动建号").tag(2)
+                    Text("建号").tag(2)
                 }
                 .pickerStyle(.segmented)
 
-                if mode == 0 {
+                if mode == 3 {
+                    Section("使用 ur.io 邮箱/用户名和密码登录") {
+                        TextField("邮箱或用户名", text: $userAuth)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        SecureField("密码", text: $password)
+                        Toggle("自动换取长期 API Key 并存入 Keychain", isOn: $saveAsApiKey)
+                        Button("登录并连接账号") {
+                            busy = true
+                            Task {
+                                await vm.loginWithPassword(userAuth, password: password, saveAsApiKey: saveAsApiKey)
+                                busy = false
+                                if vm.isAuthenticated { dismiss() }
+                            }
+                        }
+                        .disabled(busy || userAuth.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty)
+                    }
+                } else if mode == 0 {
                     Section("在 ur.io/app/account/settings 生成授权码") {
                         TextField("粘贴 URnetwork 授权码", text: $code)
                             .textInputAutocapitalization(.never)
@@ -595,13 +615,15 @@ private struct ExportSheetView: View {
     var body: some View {
         NavigationStack {
             List {
-                exportRow(title: "HTTPS 代理地址", value: ProxyExporter.httpsProxyUrl(locked))
-                exportRow(title: "HTTP Basic 地址", value: locked.proxy.basicHttpUrl)
-                exportRow(title: "Clash 聚合 YAML (\(max(1, pool.count)) 节点)", value: ProxyExporter.clashYamlPool(pool.isEmpty ? [locked] : pool))
+                exportRow(title: "小火箭节点链接 (URL-Safe Base64)", value: ProxyExporter.shadowrocketNodeUri(locked))
+                exportRow(title: "标准 HTTP Basic 代理地址", value: locked.proxy.basicHttpUrl)
+                exportRow(title: "标准节点 URI (含备注)", value: ProxyExporter.standardUriLine(locked))
+                exportRow(title: "完整 Clash / Stash YAML (\(max(1, pool.count)) 节点)", value: ProxyExporter.clashYamlPool(pool.isEmpty ? [locked] : pool))
                 exportRow(title: "Base64 聚合订阅", value: ProxyExporter.base64SubscriptionPool(pool.isEmpty ? [locked] : pool))
                 exportRow(title: "Surge 节点行", value: ProxyExporter.surgeLine(locked))
                 exportRow(title: "Loon 节点行", value: ProxyExporter.loonLine(locked))
                 exportRow(title: "Quantumult X 节点行", value: ProxyExporter.quantumultXLine(locked))
+                exportRow(title: "Sing-box Outbounds JSON", value: ProxyExporter.singBoxJson(pool.isEmpty ? [locked] : pool))
             }
             .navigationTitle("导出代理配置")
             .toolbar {

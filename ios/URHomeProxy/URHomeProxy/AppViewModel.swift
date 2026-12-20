@@ -179,9 +179,13 @@ public final class AppViewModel: ObservableObject {
             let jwt = try await client.redeemAuthCode(code)
             var finalToken = jwt
             var mode = "jwt"
-            if saveAsApiKey, let key = try? await client.createApiKey(jwt: jwt) {
-                finalToken = key
-                mode = "api_key"
+            if saveAsApiKey {
+                do {
+                    finalToken = try await client.createApiKey(jwt: jwt)
+                    mode = "api_key"
+                } catch {
+                    appendLog("warn", "换取长期 API Key 失败，已回退使用当前会话 JWT：\(error.localizedDescription)")
+                }
             }
             let (_, pro) = try await client.listProxies(token: finalToken)
             let bal = await client.fetchBalance(token: finalToken)
@@ -201,8 +205,44 @@ public final class AppViewModel: ObservableObject {
         }
     }
 
+    public func loginWithPassword(_ userAuth: String, password: String, saveAsApiKey: Bool) async {
+        do {
+            let jwt = try await client.loginWithPassword(userAuth: userAuth, password: password)
+            var finalToken = jwt
+            var mode = "jwt"
+            if saveAsApiKey {
+                do {
+                    finalToken = try await client.createApiKey(jwt: jwt)
+                    mode = "api_key"
+                } catch {
+                    appendLog("warn", "换取长期 API Key 失败，已回退使用当前会话 JWT：\(error.localizedDescription)")
+                }
+            }
+            let (_, pro) = try await client.listProxies(token: finalToken)
+            let bal = await client.fetchBalance(token: finalToken)
+            let label = userAuth.trimmingCharacters(in: .whitespacesAndNewlines)
+            let prof = AccountProfile(
+                name: label.isEmpty ? "账号-\(accounts.count + 1)" : String(label.prefix(20)),
+                authMode: mode,
+                token: finalToken,
+                planPro: pro,
+                balanceAvailableBytes: bal?.availableBytes,
+                balanceTotalBytes: bal?.totalBytes
+            )
+            addAccount(prof)
+            appendLog("ok", "URnetwork 账号密码登录成功（\(pro ? "Pro 20 槽位" : "免费版 1 槽位")）")
+        } catch {
+            alertMessage = error.localizedDescription
+            appendLog("error", "账号密码登录失败：\(error.localizedDescription)")
+        }
+    }
+
     public func loginWithApiKey(_ key: String) async {
-        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        var trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        trimmed = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+        if trimmed.lowercased().hasPrefix("bearer ") {
+            trimmed = String(trimmed.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         guard !trimmed.isEmpty else { return }
         do {
             let (_, pro) = try await client.listProxies(token: trimmed)

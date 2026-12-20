@@ -153,10 +153,34 @@ public final class URNetworkClient: Sendable {
             method: "POST",
             path: "/auth/code-login",
             token: nil,
-            body: ["auth_code": cleaned, "request_id": UUID().uuidString]
+            body: ["auth_code": cleaned]
         )
-        guard let jwt = dict["by_jwt"] as? String, !jwt.isEmpty else {
-            throw URNetworkError.auth("授权码无效或已过期")
+        let jwt = extractByJwt(dict)
+        guard !jwt.isEmpty else {
+            let keys = dict.keys.sorted().joined(separator: ",")
+            throw URNetworkError.auth("授权码无效或已过期（返回字段：\(keys.isEmpty ? "empty" : keys)）")
+        }
+        return jwt
+    }
+
+    public func loginWithPassword(userAuth: String, password: String) async throws -> String {
+        let ua = userAuth.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !ua.isEmpty, !password.isEmpty else {
+            throw URNetworkError.auth("请输入账号（邮箱/用户名）和密码")
+        }
+        let dict = try await requestJSON(
+            method: "POST",
+            path: "/auth/login-with-password",
+            token: nil,
+            body: ["user_auth": ua, "password": password]
+        )
+        if let vr = dict["verification_required"], !(vr is NSNull) {
+            throw URNetworkError.auth("该账号需要额外验证（2FA/邮箱验证），请前往 ur.io 网页登录后使用授权码或 API Key")
+        }
+        let jwt = extractByJwt(dict)
+        guard !jwt.isEmpty else {
+            let keys = dict.keys.sorted().joined(separator: ",")
+            throw URNetworkError.auth("账号密码登录失败：返回中缺少 by_jwt（字段：\(keys.isEmpty ? "empty" : keys)）")
         }
         return jwt
     }
@@ -168,10 +192,46 @@ public final class URNetworkClient: Sendable {
             token: jwt,
             body: ["name": name]
         )
-        guard let key = dict["api_key"] as? String, !key.isEmpty else {
-            throw URNetworkError.api("换取长期 API Key 失败")
+        let key = extractApiKey(dict)
+        guard !key.isEmpty else {
+            let keys = dict.keys.sorted().joined(separator: ",")
+            throw URNetworkError.api("换取长期 API Key 失败：返回中缺少 api_key（字段：\(keys.isEmpty ? "empty" : keys)）")
         }
         return key
+    }
+
+    private func extractByJwt(_ dict: [String: Any]) -> String {
+        if let jwt = dict["by_jwt"] as? String {
+            let t = jwt.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !t.isEmpty { return t }
+        }
+        if let net = dict["network"] as? [String: Any], let jwt = net["by_jwt"] as? String {
+            let t = jwt.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !t.isEmpty { return t }
+        }
+        return ""
+    }
+
+    private func extractApiKey(_ dict: [String: Any]) -> String {
+        if let key = dict["api_key"] as? String {
+            let t = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !t.isEmpty { return t }
+        }
+        if let ak = dict["api_key"] as? [String: Any] {
+            for field in ["api_key", "key", "secret"] {
+                if let val = ak[field] as? String {
+                    let t = val.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !t.isEmpty { return t }
+                }
+            }
+        }
+        for field in ["key", "secret"] {
+            if let val = dict[field] as? String {
+                let t = val.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !t.isEmpty { return t }
+            }
+        }
+        return ""
     }
 
     public func createGuestJwt() async throws -> String {

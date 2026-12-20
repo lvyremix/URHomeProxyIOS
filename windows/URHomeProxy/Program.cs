@@ -5,6 +5,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Windows.Forms;
 using URHomeProxy.Core;
 using URHomeProxy.Data;
@@ -77,14 +78,27 @@ public static class Program
         using var appCts = new CancellationTokenSource();
         var watchdogTask = Task.Run(() => runtime.DriftWatchdogLoopAsync(appCts.Token));
 
-        var webHost = BuildWebApplication(runtime);
-        var hostTask = webHost.RunAsync(appCts.Token);
+        // Bind WebHost to 0.0.0.0 by default so iPhone mobile console & subscription URLs work immediately on LAN.
+        // LocalProxyServer (port 18790) still strictly obeys rt.Prefs.LanShare.
+        var webHost = BuildWebApplication(runtime, $"http://0.0.0.0:{prefs.WebPort}");
+        Task hostTask;
+        try
+        {
+            webHost.StartAsync(appCts.Token).GetAwaiter().GetResult();
+            hostTask = webHost.WaitForShutdownAsync(appCts.Token);
+        }
+        catch
+        {
+            try { webHost.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { }
+            webHost = BuildWebApplication(runtime, $"http://127.0.0.1:{prefs.WebPort}");
+            hostTask = webHost.RunAsync(appCts.Token);
+        }
 
         var dashboardUrl = $"http://127.0.0.1:{prefs.WebPort}/?token={apiToken}";
 
         if (headless)
         {
-            Console.WriteLine($"URHomeProxy v1.1.0 headless mode listening on {dashboardUrl}");
+            Console.WriteLine($"URHomeProxy v1.1.1 headless mode listening on {dashboardUrl}");
             Console.CancelKeyPress += (_, e) =>
             {
                 e.Cancel = true;
@@ -146,13 +160,10 @@ public static class Program
         return 0;
     }
 
-    private static WebApplication BuildWebApplication(AppRuntimeState rt)
+    private static WebApplication BuildWebApplication(AppRuntimeState rt, string listenUrl)
     {
         var builder = WebApplication.CreateBuilder();
         builder.Logging.ClearProviders();
-        var listenUrl = rt.Prefs.LanShare
-            ? $"http://0.0.0.0:{rt.Prefs.WebPort}"
-            : $"http://127.0.0.1:{rt.Prefs.WebPort}";
         builder.WebHost.UseUrls(listenUrl);
 
         var app = builder.Build();
@@ -203,7 +214,7 @@ public static class Program
 
             return Results.Json(new
             {
-                version = "1.1.0",
+                version = "1.1.1",
                 account,
                 accounts = rt.GetAccountSummaries(),
                 pool = maskedPool,
@@ -264,7 +275,7 @@ public static class Program
         {
             try
             {
-                var body = await req.ReadFromJsonAsync<CodeLoginDto>(ct);
+                var body = await req.ReadFromJsonAsync<CodeLoginDto>(JsonOpts, ct);
                 if (body is null || string.IsNullOrWhiteSpace(body.AuthCode))
                     return Results.BadRequest(new { error = "请粘贴 URnetwork 授权码" });
 
@@ -277,15 +288,32 @@ public static class Program
             }
         });
 
+        app.MapPost("/api/auth/password-login", async (HttpRequest req, CancellationToken ct) =>
+        {
+            try
+            {
+                var body = await req.ReadFromJsonAsync<PasswordLoginDto>(JsonOpts, ct);
+                if (body is null || string.IsNullOrWhiteSpace(body.UserAuth) || string.IsNullOrEmpty(body.Password))
+                    return Results.BadRequest(new { error = "请输入 URnetwork 账号（邮箱/用户名）和密码" });
+
+                var info = await rt.LoginWithPasswordAsync(body.UserAuth.Trim(), body.Password, body.PersistAsApiKey, ct);
+                return Results.Json(new { ok = true, account = info, accounts = rt.GetAccountSummaries() }, JsonOpts);
+            }
+            catch (Exception ex)
+            {
+                return Results.Json(new { error = ex.Message }, statusCode: 400);
+            }
+        });
+
         app.MapPost("/api/auth/api-key", async (HttpRequest req, CancellationToken ct) =>
         {
             try
             {
-                var body = await req.ReadFromJsonAsync<ApiKeyLoginDto>(ct);
+                var body = await req.ReadFromJsonAsync<ApiKeyLoginDto>(JsonOpts, ct);
                 if (body is null || string.IsNullOrWhiteSpace(body.ApiKey))
                     return Results.BadRequest(new { error = "请输入 URnetwork API Key" });
 
-                var info = await rt.LoginWithApiKeyAsync(body.ApiKey.Trim(), body.Persist, ct);
+                var info = await rt.LoginWithApiKeyAsync(body.ApiKey, body.Persist, ct);
                 return Results.Json(new { ok = true, account = info, accounts = rt.GetAccountSummaries() }, JsonOpts);
             }
             catch (Exception ex)
@@ -330,7 +358,7 @@ public static class Program
 
         app.MapPost("/api/accounts/select", async (HttpRequest req, CancellationToken ct) =>
         {
-            var body = await req.ReadFromJsonAsync<SelectAccountDto>(ct);
+            var body = await req.ReadFromJsonAsync<SelectAccountDto>(JsonOpts, ct);
             if (body is null || string.IsNullOrWhiteSpace(body.Id))
                 return Results.BadRequest(new { error = "缺少账号 ID" });
 
@@ -358,7 +386,7 @@ public static class Program
 
         app.MapPost("/api/favorites/reconnect", async (HttpRequest req, CancellationToken ct) =>
         {
-            var body = await req.ReadFromJsonAsync<FavoriteReconnectDto>(ct);
+            var body = await req.ReadFromJsonAsync<FavoriteReconnectDto>(JsonOpts, ct);
             if (body is null || string.IsNullOrWhiteSpace(body.ProviderClientId))
                 return Results.BadRequest(new { error = "缺少 provider_client_id" });
 
@@ -514,7 +542,7 @@ public static class Program
             if (locked is null)
                 return Results.Json(new { error = "尚未锁定家宽节点，请先点击优选家宽" }, statusCode: 400);
 
-            var body = await req.ReadFromJsonAsync<ProxyToggleDto>();
+            var body = await req.ReadFromJsonAsync<ProxyToggleDto>(JsonOpts);
             try
             {
                 await rt.ActivateLockedProxyAsync(locked, body?.EnableSystemProxy == true, body?.ForceTakeover == true);
@@ -536,7 +564,7 @@ public static class Program
 
         app.MapPost("/api/proxy/system", async (HttpRequest req) =>
         {
-            var body = await req.ReadFromJsonAsync<SystemProxyDto>();
+            var body = await req.ReadFromJsonAsync<SystemProxyDto>(JsonOpts);
             try
             {
                 if (body?.Enabled == true)
@@ -606,7 +634,10 @@ public static class Program
             var locked = rt.Engine.LockedResult ?? pool.FirstOrDefault();
             if (locked is null) return Results.Json(new { error = "当前没有已锁定的家宽节点" }, statusCode: 404);
             var lanIp = GetPrimaryLanIp();
-            var exports = ProxyExporters.BuildAllExports(locked, lanIp, rt.Prefs.ProxyPort);
+            var subBase = string.IsNullOrEmpty(lanIp)
+                ? $"http://127.0.0.1:{rt.Prefs.WebPort}/sub/{rt.ApiToken}"
+                : $"http://{lanIp}:{rt.Prefs.WebPort}/sub/{rt.ApiToken}";
+            var exports = ProxyExporters.BuildAllExports(locked, lanIp, rt.Prefs.ProxyPort, subBase);
             if (pool.Count > 1)
             {
                 exports["clash_yaml"] = ProxyExporters.BuildClashYaml(pool);
@@ -616,15 +647,18 @@ public static class Program
             return Results.Json(exports, JsonOpts);
         });
 
-        app.MapGet("/sub/{subToken}/{fileName}", (string subToken, string fileName) =>
+        app.MapGet("/sub/{subToken}/{fileName}", (string subToken, string fileName, HttpContext ctx) =>
         {
             if (!string.Equals(subToken, rt.ApiToken, StringComparison.Ordinal))
                 return Results.NotFound("Invalid subscription token");
 
+            var isDownload = string.Equals(ctx.Request.Query["download"].FirstOrDefault(), "1", StringComparison.Ordinal);
             var lanIp = GetPrimaryLanIp() ?? "127.0.0.1";
             if (fileName.Equals("proxy.pac", StringComparison.OrdinalIgnoreCase))
             {
                 var pac = ProxyExporters.BuildPacScript(lanIp, rt.Prefs.ProxyPort, rt.Prefs.RoutingMode == "smart");
+                if (isDownload)
+                    return Results.File(Encoding.UTF8.GetBytes(pac), "application/x-ns-proxy-autoconfig; charset=utf-8", "proxy.pac");
                 return Results.Content(pac, "application/x-ns-proxy-autoconfig; charset=utf-8");
             }
 
@@ -634,21 +668,21 @@ public static class Program
                 return Results.NotFound("No residential IP locked yet");
             var nodes = pool.Count > 0 ? pool : [locked];
 
-            return fileName.ToLowerInvariant() switch
+            var (content, contentType, dlName) = fileName.ToLowerInvariant() switch
             {
-                "clash.yaml" => Results.Content(ProxyExporters.BuildClashYaml(nodes), "text/yaml; charset=utf-8"),
-                "shadowrocket.txt" => Results.Content(ProxyExporters.BuildBase64Subscription(nodes), "text/plain; charset=utf-8"),
-                "surge.conf" => Results.Content(ProxyExporters.BuildSurgeConf(nodes), "text/plain; charset=utf-8"),
-                "loon.conf" => Results.Content(string.Join("\n", nodes.Select(ProxyExporters.FormatLoonLine)), "text/plain; charset=utf-8"),
-                "qx.conf" => Results.Content(string.Join("\n", nodes.Select(ProxyExporters.FormatQuantumultXLine)), "text/plain; charset=utf-8"),
-                "singbox.json" => Results.Content(ProxyExporters.BuildSingBoxJson(nodes), "application/json; charset=utf-8"),
-                "profile.mobileconfig" => Results.File(
-                    Encoding.UTF8.GetBytes(ProxyExporters.BuildAppleMobileConfig(
-                        $"http://{lanIp}:{rt.Prefs.WebPort}/sub/{rt.ApiToken}/proxy.pac", locked)),
-                    "application/x-apple-aspen-config",
-                    $"URHomeProxy-{locked.CountryCode}-{locked.Ip}.mobileconfig"),
-                _ => Results.NotFound("Unsupported format")
+                "clash.yaml" => (ProxyExporters.BuildClashYaml(nodes), "text/yaml; charset=utf-8", "URHomeProxy-clash.yaml"),
+                "shadowrocket.txt" => (ProxyExporters.BuildBase64Subscription(nodes), "text/plain; charset=utf-8", "URHomeProxy-shadowrocket.txt"),
+                "surge.conf" => (ProxyExporters.BuildSurgeConf(nodes), "text/plain; charset=utf-8", "URHomeProxy-surge.conf"),
+                "loon.conf" => (string.Join("\n", nodes.Select(ProxyExporters.FormatLoonLine)), "text/plain; charset=utf-8", "URHomeProxy-loon.conf"),
+                "qx.conf" => (string.Join("\n", nodes.Select(ProxyExporters.FormatQuantumultXLine)), "text/plain; charset=utf-8", "URHomeProxy-qx.conf"),
+                "singbox.json" => (ProxyExporters.BuildSingBoxJson(nodes), "application/json; charset=utf-8", "URHomeProxy-singbox.json"),
+                _ => ("", "", "")
             };
+            if (string.IsNullOrEmpty(contentType))
+                return Results.NotFound("Unsupported format");
+            if (isDownload)
+                return Results.File(Encoding.UTF8.GetBytes(content), contentType, dlName);
+            return Results.Content(content, contentType);
         });
 
         // ---- Live SSE Event Stream ----
@@ -766,30 +800,76 @@ public static class Program
     {
         try
         {
+            string[] badTokens =
+            [
+                "virtual", "vmware", "vbox", "virtualbox", "vethernet", "hyper-v", "wsl",
+                "docker", "tailscale", "zerotier", "tap", "tun", "wireguard", "radmin",
+                "bluetooth", "hamachi", "npcap", "loopback", "teredo", "isatap"
+            ];
+            var candidates = new List<(string Ip, int Score)>();
             foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
             {
                 if (ni.OperationalStatus != OperationalStatus.Up) continue;
                 if (ni.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel) continue;
                 var desc = (ni.Description + " " + ni.Name).ToLowerInvariant();
-                if (desc.Contains("virtual") || desc.Contains("vmware") || desc.Contains("vethernet") || desc.Contains("wsl"))
+                if (badTokens.Any(t => desc.Contains(t, StringComparison.Ordinal)))
                     continue;
-                foreach (var ua in ni.GetIPProperties().UnicastAddresses)
+
+                var props = ni.GetIPProperties();
+                var hasGateway = props.GatewayAddresses.Any(g =>
+                    g.Address.AddressFamily == AddressFamily.InterNetwork &&
+                    !IPAddress.Any.Equals(g.Address));
+
+                foreach (var ua in props.UnicastAddresses)
                 {
-                    if (ua.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(ua.Address))
-                        return ua.Address.ToString();
+                    if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
+                    if (IPAddress.IsLoopback(ua.Address)) continue;
+                    var ipStr = ua.Address.ToString();
+                    if (ipStr.StartsWith("169.254.", StringComparison.Ordinal)) continue;
+
+                    var bytes = ua.Address.GetAddressBytes();
+                    var isRfc1918 = bytes[0] == 10
+                        || (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31)
+                        || (bytes[0] == 192 && bytes[1] == 168);
+
+                    var score = (hasGateway ? 100 : 0) + (isRfc1918 ? 10 : 0)
+                        + (ni.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 ? 3 : 0)
+                        + (ni.NetworkInterfaceType == NetworkInterfaceType.Ethernet ? 2 : 0);
+                    candidates.Add((ipStr, score));
                 }
             }
+            return candidates.OrderByDescending(c => c.Score).FirstOrDefault().Ip;
         }
         catch { }
         return null;
     }
 
-    private sealed record CodeLoginDto(string AuthCode, bool PersistAsApiKey = true);
-    private sealed record ApiKeyLoginDto(string ApiKey, bool Persist = true);
-    private sealed record SelectAccountDto(string Id);
-    private sealed record FavoriteReconnectDto(string ProviderClientId);
-    private sealed record ProxyToggleDto(bool EnableSystemProxy = false, bool ForceTakeover = false);
-    private sealed record SystemProxyDto(bool Enabled, bool ForceTakeover = false);
+    public sealed record CodeLoginDto(
+        [property: JsonPropertyName("auth_code")] string AuthCode,
+        [property: JsonPropertyName("persist_as_api_key")] bool PersistAsApiKey = true);
+
+    public sealed record PasswordLoginDto(
+        [property: JsonPropertyName("user_auth")] string UserAuth,
+        [property: JsonPropertyName("password")] string Password,
+        [property: JsonPropertyName("persist_as_api_key")] bool PersistAsApiKey = true);
+
+    public sealed record ApiKeyLoginDto(
+        [property: JsonPropertyName("api_key")] string ApiKey,
+        [property: JsonPropertyName("persist")] bool Persist = true);
+
+    public sealed record SelectAccountDto(
+        [property: JsonPropertyName("id")] string Id);
+
+    public sealed record FavoriteReconnectDto(
+        [property: JsonPropertyName("provider_client_id")] string ProviderClientId);
+
+    public sealed record ProxyToggleDto(
+        [property: JsonPropertyName("enable_system_proxy")] bool EnableSystemProxy = false,
+        [property: JsonPropertyName("force_takeover")] bool ForceTakeover = false);
+
+    public sealed record SystemProxyDto(
+        [property: JsonPropertyName("enabled")] bool Enabled,
+        [property: JsonPropertyName("force_takeover")] bool ForceTakeover = false);
 }
 
 internal sealed class AppRuntimeState
@@ -1033,14 +1113,52 @@ internal sealed class AppRuntimeState
                 _ = UrClient.RevokeSessionAsync(jwt, sessionId, CancellationToken.None);
                 sessionId = null;
             }
-            catch { }
+            catch (Exception ex)
+            {
+                Engine.Emit("auth", "warn", $"换取长期 API Key 失败，已回退使用当前会话 JWT：{ex.Message}");
+            }
         }
 
         return await FinalizeLoginAsync(finalToken, authMode, sessionId, null, persistAsApiKey, ct);
     }
 
-    public Task<AccountInfo> LoginWithApiKeyAsync(string apiKey, bool persist, CancellationToken ct) =>
-        FinalizeLoginAsync(apiKey, "api_key", null, null, persist, ct);
+    public async Task<AccountInfo> LoginWithPasswordAsync(string userAuth, string password, bool persistAsApiKey, CancellationToken ct)
+    {
+        var (jwt, sessionId) = await UrClient.LoginWithPasswordAsync(userAuth, password, ct);
+        var finalToken = jwt;
+        var authMode = "jwt";
+
+        if (persistAsApiKey)
+        {
+            try
+            {
+                finalToken = await UrClient.CreateApiKeyAsync(jwt, "URHomeProxy-Win", ct);
+                authMode = "api_key";
+                _ = UrClient.RevokeSessionAsync(jwt, sessionId, CancellationToken.None);
+                sessionId = null;
+            }
+            catch (Exception ex)
+            {
+                Engine.Emit("auth", "warn", $"换取长期 API Key 失败，已回退使用当前会话 JWT：{ex.Message}");
+            }
+        }
+
+        return await FinalizeLoginAsync(finalToken, authMode, sessionId, null, persistAsApiKey, ct);
+    }
+
+    public Task<AccountInfo> LoginWithApiKeyAsync(string apiKey, bool persist, CancellationToken ct)
+    {
+        var cleaned = CleanTokenInput(apiKey);
+        return FinalizeLoginAsync(cleaned, "api_key", null, null, persist, ct);
+    }
+
+    private static string CleanTokenInput(string raw)
+    {
+        var s = (raw ?? "").Trim().Trim('"', '\'');
+        if (s.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+            s = s["Bearer ".Length..].Trim();
+        return s;
+    }
 
     public async Task<AccountInfo> LoginAsGuestAsync(CancellationToken ct)
     {

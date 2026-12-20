@@ -27,6 +27,7 @@ public interface IURNetworkClient
     Task<List<CountryOption>> GetLocationsAsync(CancellationToken ct = default);
     Task<List<CountryOption>> SearchLocationsAsync(string query, string rankMode = "speed", CancellationToken ct = default);
     Task<(string ByJwt, string? SessionId)> RedeemAuthCodeAsync(string authCode, CancellationToken ct = default);
+    Task<(string ByJwt, string? SessionId)> LoginWithPasswordAsync(string userAuth, string password, CancellationToken ct = default);
     Task<string> CreateApiKeyAsync(string byJwt, string name = "URHomeProxy", CancellationToken ct = default);
     Task<string> CreateGuestJwtAsync(CancellationToken ct = default);
     Task<(string Token, string AuthMode, string NetworkName, string? SeedPhrase)> CreateAutoAccountAsync(CancellationToken ct = default);
@@ -184,12 +185,42 @@ public sealed class URNetworkClient : IURNetworkClient
             HttpMethod.Post,
             "/auth/code-login",
             null,
-            new { auth_code = cleaned, request_id = Guid.NewGuid().ToString() },
+            new { auth_code = cleaned },
             ct);
 
-        var jwt = GetString(doc.RootElement, "by_jwt");
+        var jwt = ExtractByJwt(doc.RootElement);
         if (string.IsNullOrEmpty(jwt))
-            throw new URNetworkApiException("授权码兑换失败：返回中缺少 by_jwt", "auth");
+        {
+            var keys = GetTopLevelKeys(doc.RootElement);
+            throw new URNetworkApiException($"授权码兑换失败：返回中缺少 by_jwt（字段：{keys}）", "auth");
+        }
+
+        var sessionId = await TryGetCurrentSessionIdAsync(jwt, ct);
+        return (jwt, sessionId);
+    }
+
+    public async Task<(string ByJwt, string? SessionId)> LoginWithPasswordAsync(string userAuth, string password, CancellationToken ct = default)
+    {
+        var ua = (userAuth ?? "").Trim();
+        if (string.IsNullOrEmpty(ua) || string.IsNullOrEmpty(password))
+            throw new URNetworkApiException("请输入账号（邮箱/用户名）和密码", "auth");
+
+        using var doc = await SendJsonAsync(
+            HttpMethod.Post,
+            "/auth/login-with-password",
+            null,
+            new { user_auth = ua, password },
+            ct);
+
+        if (doc.RootElement.TryGetProperty("verification_required", out var vr) && vr.ValueKind != JsonValueKind.Null)
+            throw new URNetworkApiException("该账号需要额外验证（2FA/邮箱验证），请前往 ur.io 网页登录后使用授权码或 API Key", "auth");
+
+        var jwt = ExtractByJwt(doc.RootElement);
+        if (string.IsNullOrEmpty(jwt))
+        {
+            var keys = GetTopLevelKeys(doc.RootElement);
+            throw new URNetworkApiException($"账号密码登录失败：返回中缺少 by_jwt（字段：{keys}）", "auth");
+        }
 
         var sessionId = await TryGetCurrentSessionIdAsync(jwt, ct);
         return (jwt, sessionId);
@@ -204,10 +235,59 @@ public sealed class URNetworkClient : IURNetworkClient
             new { name },
             ct);
 
-        var apiKey = GetString(doc.RootElement, "api_key");
+        var apiKey = ExtractApiKey(doc.RootElement);
         if (string.IsNullOrEmpty(apiKey))
-            throw new URNetworkApiException("创建长期 API Key 失败：返回中缺少 api_key", "api");
+        {
+            var keys = GetTopLevelKeys(doc.RootElement);
+            throw new URNetworkApiException($"创建长期 API Key 失败：返回中缺少 api_key（字段：{keys}）", "api");
+        }
         return apiKey;
+    }
+
+    private static string ExtractByJwt(JsonElement root)
+    {
+        var jwt = GetString(root, "by_jwt");
+        if (!string.IsNullOrEmpty(jwt)) return jwt;
+        if (root.TryGetProperty("network", out var net) && net.ValueKind == JsonValueKind.Object)
+        {
+            jwt = GetString(net, "by_jwt");
+            if (!string.IsNullOrEmpty(jwt)) return jwt;
+        }
+        return "";
+    }
+
+    private static string ExtractApiKey(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object) return "";
+        if (root.TryGetProperty("api_key", out var ak))
+        {
+            if (ak.ValueKind == JsonValueKind.String)
+            {
+                var s = (ak.GetString() ?? "").Trim();
+                if (!string.IsNullOrEmpty(s)) return s;
+            }
+            else if (ak.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var k in new[] { "api_key", "key", "secret" })
+                {
+                    var s = GetString(ak, k);
+                    if (!string.IsNullOrEmpty(s)) return s;
+                }
+            }
+        }
+        foreach (var k in new[] { "key", "secret" })
+        {
+            var s = GetString(root, k);
+            if (!string.IsNullOrEmpty(s)) return s;
+        }
+        return "";
+    }
+
+    private static string GetTopLevelKeys(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object) return "non-object";
+        var names = root.EnumerateObject().Select(p => p.Name).ToList();
+        return names.Count == 0 ? "empty" : string.Join(",", names);
     }
 
     public async Task<string> CreateGuestJwtAsync(CancellationToken ct = default)

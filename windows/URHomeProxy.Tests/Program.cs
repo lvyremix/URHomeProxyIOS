@@ -329,21 +329,28 @@ await RunTest("LocalProxyServer injects upstream Proxy-Authorization for both HT
 });
 
 // 8. ProxyExporters Format Verification
-await RunTest("ProxyExporters generates valid Shadowrocket, Clash, Surge, Loon, QX, Sing-box, PAC, and .mobileconfig", () =>
+await RunTest("ProxyExporters generates valid Shadowrocket URL-Safe URI, Clash, Surge, Loon, QX, Sing-box, PAC, and .mobileconfig", () =>
 {
+    // Use a token specifically crafted to produce '+', '/', and '=' in standard Base64
     var sample = new LockedResidentialResult(
         "res1", DateTimeOffset.UtcNow, "73.162.10.55", "US", "美国", "California", "San Jose",
         "Comcast Cable", "Comcast", "AS7922", 160, 92, true, true, "5/5",
         new ExitDiagnostics(false, false, false, true, false, 8, "Residential", "no", 5, 8, [], false, "whois.arin.net", "COMCAST"),
         new(),
-        new ProxyEndpoint("c1", "proxy1.bringyour.com", 7001, 7443, "tok_abc123", "https://tok_abc123.proxy1.bringyour.com:443", null));
+        new ProxyEndpoint("c1", "proxy1.bringyour.com", 7001, 7443, "tok??>>~abc", "https://tok.proxy1.bringyour.com:443", null));
 
-    var exports = ProxyExporters.BuildAllExports(sample, "192.168.1.10", 18790);
-    Assert(exports["shadowrocket_deeplink"].StartsWith("shadowrocket://add/http://"), "Shadowrocket deep link format invalid");
+    var exports = ProxyExporters.BuildAllExports(sample, "192.168.1.10", 18790, "http://192.168.1.10:18789/sub/tok123");
+    var srUri = exports["shadowrocket_uri"];
+    Assert(srUri.StartsWith("http://") && srUri.Contains("?remarks=UR-US-"), $"Shadowrocket URI format invalid: {srUri}");
+    var b64Part = srUri["http://".Length..srUri.IndexOf('?')];
+    Assert(!b64Part.Contains('+') && !b64Part.Contains('/') && !b64Part.Contains('='), $"Shadowrocket Base64 must be URL-safe without padding: {b64Part}");
+    Assert(exports["shadowrocket_deeplink"] == "shadowrocket://add/" + srUri, "Shadowrocket deep link format invalid");
+    Assert(exports["shadowrocket_sub_qr"].StartsWith("sub://"), "Shadowrocket sub QR format invalid");
+    Assert(exports["stash_deeplink"].StartsWith("stash://install-config?url="), "Stash deep link format invalid");
     Assert(exports["clash_yaml"].Contains("tls: false") && exports["clash_yaml"].Contains("port: 7001"), "Clash YAML must include tls: false");
     Assert(exports["surge_line"].Contains("= http, proxy1.bringyour.com, 7001"), "Surge format invalid");
-    Assert(exports["loon_line"].Contains("proxy1.bringyour.com, 7001, tok_abc123, x"), "Loon format invalid");
-    Assert(exports["qx_line"].StartsWith("http=proxy1.bringyour.com:7001"), "QX format invalid");
+    Assert(exports["loon_line"].Contains("proxy1.bringyour.com, 7001, tok??>>~abc, \"x\""), "Loon format must quote password");
+    Assert(exports["qx_line"].StartsWith("http=proxy1.bringyour.com:7001") && exports["qx_line"].Contains("over-tls=false"), "QX format invalid");
     Assert(exports["singbox_json"].Contains("\"server_port\": 7001"), "Sing-box format invalid");
 
     var pac = ProxyExporters.BuildPacScript("192.168.1.10", 18790, true);
@@ -548,6 +555,56 @@ await RunTest("HuntEngine hunts concurrently across multiple accounts and locks 
         $"Multi-account hunt should lock residential winner (locked={engine.LockedResult?.Ip ?? "null"}, attempts={engine.Stats.Attempts}, logs={string.Join(" | ", engine.GetRecentEvents().Select(e => e.Message))})");
 });
 
+// 16. v1.1.1: API DTO snake_case JSON deserialization test
+await RunTest("API request DTOs deserialize snake_case JSON payloads accurately", () =>
+{
+    var opts = new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.SnakeCaseLower };
+    var codeDto = System.Text.Json.JsonSerializer.Deserialize<URHomeProxy.Program.CodeLoginDto>("""{"auth_code":"abc123","persist_as_api_key":false}""", opts);
+    Assert(codeDto is { AuthCode: "abc123", PersistAsApiKey: false }, "CodeLoginDto snake_case deserialization failed");
+
+    var pwDto = System.Text.Json.JsonSerializer.Deserialize<URHomeProxy.Program.PasswordLoginDto>("""{"user_auth":"me@ur.io","password":"secret","persist_as_api_key":true}""", opts);
+    Assert(pwDto is { UserAuth: "me@ur.io", Password: "secret", PersistAsApiKey: true }, "PasswordLoginDto snake_case deserialization failed");
+
+    var keyDto = System.Text.Json.JsonSerializer.Deserialize<URHomeProxy.Program.ApiKeyLoginDto>("""{"api_key":"urn_xyz","persist":false}""", opts);
+    Assert(keyDto is { ApiKey: "urn_xyz", Persist: false }, "ApiKeyLoginDto snake_case deserialization failed");
+
+    var favDto = System.Text.Json.JsonSerializer.Deserialize<URHomeProxy.Program.FavoriteReconnectDto>("""{"provider_client_id":"prov-1"}""", opts);
+    Assert(favDto is { ProviderClientId: "prov-1" }, "FavoriteReconnectDto snake_case deserialization failed");
+
+    var sysDto = System.Text.Json.JsonSerializer.Deserialize<URHomeProxy.Program.SystemProxyDto>("""{"enabled":true,"force_takeover":true}""", opts);
+    Assert(sysDto is { Enabled: true, ForceTakeover: true }, "SystemProxyDto snake_case deserialization failed");
+
+    var togDto = System.Text.Json.JsonSerializer.Deserialize<URHomeProxy.Program.ProxyToggleDto>("""{"enable_system_proxy":true,"force_takeover":true}""", opts);
+    Assert(togDto is { EnableSystemProxy: true, ForceTakeover: true }, "ProxyToggleDto snake_case deserialization failed");
+    return Task.CompletedTask;
+});
+
+// 17. v1.1.1: URNetworkClient handles both top-level and nested by_jwt and api_key responses
+await RunTest("URNetworkClient parses top-level and nested auth/api-key responses", async () =>
+{
+    var client = new URNetworkClient(new HttpClient(new FakeHttpHandler(url =>
+    {
+        if (url.EndsWith("/auth/code-login"))
+            return (HttpStatusCode.OK, """{"network":{"by_jwt":"jwt-nested-code"}}""");
+        if (url.EndsWith("/auth/login-with-password"))
+            return (HttpStatusCode.OK, """{"network":{"by_jwt":"jwt-from-pw"}}""");
+        if (url.EndsWith("/account/api-key"))
+            return (HttpStatusCode.OK, """{"api_key":{"api_key":"urn_nested_key"}}""");
+        if (url.EndsWith("/network/sessions"))
+            return (HttpStatusCode.OK, """{"current_session_id":"sid-1"}""");
+        return (HttpStatusCode.NotFound, "{}");
+    })));
+
+    var (jwtCode, sidCode) = await client.RedeemAuthCodeAsync("code-123");
+    Assert(jwtCode == "jwt-nested-code" && sidCode == "sid-1", $"RedeemAuthCode nested mismatch: {jwtCode}");
+
+    var (jwtPw, sidPw) = await client.LoginWithPasswordAsync("me@ur.io", "pw");
+    Assert(jwtPw == "jwt-from-pw" && sidPw == "sid-1", $"LoginWithPassword mismatch: {jwtPw}");
+
+    var key = await client.CreateApiKeyAsync(jwtPw, "test");
+    Assert(key == "urn_nested_key", $"CreateApiKey nested mismatch: {key}");
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;
 
@@ -587,6 +644,8 @@ sealed class FakeURClient : IURNetworkClient
     public Task<List<CountryOption>> SearchLocationsAsync(string query, string rankMode = "speed", CancellationToken ct = default) =>
         Task.FromResult(new List<CountryOption> { new("loc-la", "US", "Los Angeles", "美国 · Los Angeles", 38, false, "city", "California", "Los Angeles") });
     public Task<(string ByJwt, string? SessionId)> RedeemAuthCodeAsync(string authCode, CancellationToken ct = default) =>
+        Task.FromResult<(string, string?)>(("jwt", "sid"));
+    public Task<(string ByJwt, string? SessionId)> LoginWithPasswordAsync(string userAuth, string password, CancellationToken ct = default) =>
         Task.FromResult<(string, string?)>(("jwt", "sid"));
     public Task<string> CreateApiKeyAsync(string byJwt, string name = "URHomeProxy", CancellationToken ct = default) =>
         Task.FromResult("apikey");
@@ -635,6 +694,7 @@ sealed class PagingURClient : IURNetworkClient
     public Task<List<CountryOption>> GetLocationsAsync(CancellationToken ct = default) => Task.FromResult(new List<CountryOption>());
     public Task<List<CountryOption>> SearchLocationsAsync(string query, string rankMode = "speed", CancellationToken ct = default) => Task.FromResult(new List<CountryOption>());
     public Task<(string ByJwt, string? SessionId)> RedeemAuthCodeAsync(string authCode, CancellationToken ct = default) => Task.FromResult<(string, string?)>(("jwt", "sid"));
+    public Task<(string ByJwt, string? SessionId)> LoginWithPasswordAsync(string userAuth, string password, CancellationToken ct = default) => Task.FromResult<(string, string?)>(("jwt", "sid"));
     public Task<string> CreateApiKeyAsync(string byJwt, string name = "URHomeProxy", CancellationToken ct = default) => Task.FromResult("key");
     public Task<string> CreateGuestJwtAsync(CancellationToken ct = default) => Task.FromResult("g");
     public Task<(string Token, string AuthMode, string NetworkName, string? SeedPhrase)> CreateAutoAccountAsync(CancellationToken ct = default) => Task.FromResult<(string, string, string, string?)>(("k", "auto", "n", "s"));

@@ -17,6 +17,24 @@ public static class ProxyExporters
         return $"UR-{r.CountryCode}-{native}-{ispClean}-{r.Ip}";
     }
 
+    public static string BuildAsciiNodeName(LockedResidentialResult r)
+    {
+        var ispClean = new string((r.Isp ?? "Home")
+            .Where(c => (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')
+            .Take(12)
+            .ToArray());
+        if (string.IsNullOrEmpty(ispClean)) ispClean = "Home";
+        return $"UR-{r.CountryCode}-{ispClean}-{r.Ip}";
+    }
+
+    public static string ToUrlSafeBase64NoPad(string text)
+    {
+        return Convert.ToBase64String(Encoding.UTF8.GetBytes(text))
+            .Replace('+', '-')
+            .Replace('/', '_')
+            .TrimEnd('=');
+    }
+
     public static string FormatPlain(LockedResidentialResult r) =>
         $"{r.Proxy.ProxyHost}:{r.Proxy.HttpProxyPort}:{r.Proxy.AuthToken}:x";
 
@@ -30,15 +48,28 @@ public static class ProxyExporters
         $"curl -x {FormatHttpsUrl(r)} https://my.ippure.com/v1/info";
 
     /// <summary>
-    /// One-tap Shadowrocket (iOS 小火箭) deep link: shadowrocket://add/http://base64(user:pass@host:port)?remarks=...
+    /// Clean Shadowrocket node URI for QR scan and clipboard import.
+    /// Uses URL-safe Base64 without padding so '/', '+', and '=' never truncate URL parsing.
     /// </summary>
-    public static string FormatShadowrocketDeepLink(LockedResidentialResult r)
+    public static string FormatShadowrocketNodeUri(LockedResidentialResult r)
     {
         var raw = $"{r.Proxy.AuthToken}:x@{r.Proxy.ProxyHost}:{r.Proxy.HttpProxyPort}";
-        var b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(raw));
-        var remark = Uri.EscapeDataString(BuildNodeName(r));
-        return $"shadowrocket://add/http://{b64}?remarks={remark}";
+        var b64 = ToUrlSafeBase64NoPad(raw);
+        var remark = Uri.EscapeDataString(BuildAsciiNodeName(r));
+        return $"http://{b64}?remarks={remark}";
     }
+
+    /// <summary>
+    /// One-tap Shadowrocket (iOS 小火箭) deep link for Safari/app launch.
+    /// </summary>
+    public static string FormatShadowrocketDeepLink(LockedResidentialResult r) =>
+        $"shadowrocket://add/{FormatShadowrocketNodeUri(r)}";
+
+    /// <summary>
+    /// Shadowrocket subscription QR/import URI.
+    /// </summary>
+    public static string FormatShadowrocketSubQr(string subUrl) =>
+        $"sub://{ToUrlSafeBase64NoPad(subUrl)}?remarks=URHomeProxy";
 
     /// <summary>
     /// Standard HTTP URI line (Shadowrocket / v2rayN / Nekobox subscription line)
@@ -67,7 +98,7 @@ public static class ProxyExporters
     public static string BuildClashYaml(IReadOnlyList<LockedResidentialResult> nodes)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("# URHomeProxy v1.1.0 家宽锁定导出（内含代理鉴权 Token，请勿外传）");
+        sb.AppendLine("# URHomeProxy v1.1.1 家宽锁定导出（内含代理鉴权 Token，请勿外传）");
         sb.AppendLine("mixed-port: 7890");
         sb.AppendLine("allow-lan: false");
         sb.AppendLine("mode: rule");
@@ -149,10 +180,10 @@ public static class ProxyExporters
     }
 
     public static string FormatLoonLine(LockedResidentialResult r) =>
-        $"{BuildNodeName(r)} = http, {r.Proxy.ProxyHost}, {r.Proxy.HttpProxyPort}, {r.Proxy.AuthToken}, x";
+        $"{BuildNodeName(r)} = http, {r.Proxy.ProxyHost}, {r.Proxy.HttpProxyPort}, {r.Proxy.AuthToken}, \"x\"";
 
     public static string FormatQuantumultXLine(LockedResidentialResult r) =>
-        $"http={r.Proxy.ProxyHost}:{r.Proxy.HttpProxyPort}, username={r.Proxy.AuthToken}, password=x, tag={BuildNodeName(r)}";
+        $"http={r.Proxy.ProxyHost}:{r.Proxy.HttpProxyPort}, username={r.Proxy.AuthToken}, password=x, over-tls=false, tag={BuildNodeName(r)}";
 
     public static string BuildSingBoxJson(LockedResidentialResult r) =>
         BuildSingBoxJson([r]);
@@ -276,20 +307,66 @@ public static class ProxyExporters
             """;
     }
 
-    public static Dictionary<string, string> BuildAllExports(LockedResidentialResult r, string? lanHost = null, int proxyPort = 18790) => new()
+    public static Dictionary<string, string> BuildAllExports(
+        LockedResidentialResult r,
+        string? lanHost = null,
+        int proxyPort = 18790,
+        string? subBase = null)
     {
-        ["node_name"] = BuildNodeName(r),
-        ["https_url"] = FormatHttpsUrl(r),
-        ["http_url"] = FormatHttpUrl(r),
-        ["plain"] = FormatPlain(r),
-        ["uri"] = FormatUriLine(r),
-        ["shadowrocket_deeplink"] = FormatShadowrocketDeepLink(r),
-        ["clash_yaml"] = BuildClashYaml(r),
-        ["surge_line"] = FormatSurgeLine(r),
-        ["loon_line"] = FormatLoonLine(r),
-        ["qx_line"] = FormatQuantumultXLine(r),
-        ["singbox_json"] = BuildSingBoxJson(r),
-        ["curl"] = FormatCurl(r),
-        ["lan_http_proxy"] = string.IsNullOrEmpty(lanHost) ? $"127.0.0.1:{proxyPort}" : $"{lanHost}:{proxyPort}",
-    };
+        var srUri = FormatShadowrocketNodeUri(r);
+        var srLink = FormatShadowrocketDeepLink(r);
+        var clashSubUrl = string.IsNullOrWhiteSpace(subBase) ? "" : $"{subBase}/clash.yaml";
+        var srSubUrl = string.IsNullOrWhiteSpace(subBase) ? "" : $"{subBase}/shadowrocket.txt";
+        var surgeSubUrl = string.IsNullOrWhiteSpace(subBase) ? "" : $"{subBase}/surge.conf";
+        var loonSubUrl = string.IsNullOrWhiteSpace(subBase) ? "" : $"{subBase}/loon.conf";
+        var qxSubUrl = string.IsNullOrWhiteSpace(subBase) ? "" : $"{subBase}/qx.conf";
+        var pacUrl = string.IsNullOrWhiteSpace(subBase) ? "" : $"{subBase}/proxy.pac";
+
+        var dict = new Dictionary<string, string>
+        {
+            ["node_name"] = BuildNodeName(r),
+            ["ascii_node_name"] = BuildAsciiNodeName(r),
+            ["https_url"] = FormatHttpsUrl(r),
+            ["http_url"] = FormatHttpUrl(r),
+            ["plain"] = FormatPlain(r),
+            ["uri"] = FormatUriLine(r),
+            ["shadowrocket_uri"] = srUri,
+            ["shadowrocket_deeplink"] = srLink,
+            ["clash_yaml"] = BuildClashYaml(r),
+            ["surge_line"] = FormatSurgeLine(r),
+            ["loon_line"] = FormatLoonLine(r),
+            ["qx_line"] = FormatQuantumultXLine(r),
+            ["singbox_json"] = BuildSingBoxJson(r),
+            ["curl"] = FormatCurl(r),
+            ["lan_http_proxy"] = string.IsNullOrEmpty(lanHost) ? $"127.0.0.1:{proxyPort}" : $"{lanHost}:{proxyPort}",
+            ["pac_url"] = pacUrl,
+        };
+
+        if (!string.IsNullOrEmpty(srSubUrl))
+        {
+            dict["shadowrocket_sub_url"] = srSubUrl;
+            dict["shadowrocket_sub_qr"] = FormatShadowrocketSubQr(srSubUrl);
+            dict["shadowrocket_sub_deeplink"] = $"shadowrocket://add/{FormatShadowrocketSubQr(srSubUrl)}";
+        }
+        if (!string.IsNullOrEmpty(clashSubUrl))
+        {
+            dict["clash_sub_url"] = clashSubUrl;
+            dict["stash_deeplink"] = $"stash://install-config?url={Uri.EscapeDataString(clashSubUrl)}";
+            dict["clash_deeplink"] = $"clash://install-config?url={Uri.EscapeDataString(clashSubUrl)}";
+        }
+        if (!string.IsNullOrEmpty(surgeSubUrl))
+            dict["surge_deeplink"] = $"surge:///install-config?url={Uri.EscapeDataString(surgeSubUrl)}";
+        if (!string.IsNullOrEmpty(loonSubUrl))
+            dict["loon_deeplink"] = $"loon://import?nodelist={Uri.EscapeDataString(loonSubUrl)}";
+        if (!string.IsNullOrEmpty(qxSubUrl))
+        {
+            var qxPayload = JsonSerializer.Serialize(new
+            {
+                server_remote = new[] { $"{qxSubUrl}, tag=URHomeProxy, enabled=true" }
+            });
+            dict["qx_deeplink"] = $"quantumult-x:///add-resource?remote-resource={Uri.EscapeDataString(qxPayload)}";
+        }
+
+        return dict;
+    }
 }

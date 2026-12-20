@@ -1,6 +1,22 @@
-# URHomeProxy · 全平台自动家宽优选与锁定代理（v1.1.0）
+# URHomeProxy · 全平台自动家宽优选与锁定代理（v1.1.1）
 
 综合参考并融合了 [Muse-UR](https://github.com/a3974892-cmd/Muse-UR)、[urnetwork-desktop](https://github.com/kimlonger/urnetwork-desktop)、[urnetwork-reroll](https://github.com/giovannizhu/urnetwork-reroll) 与社区最新实践（`urnetwork/server` 最新官方协议、`ur-proxy-switcher`、`free-home-line`），打造面向 **Windows 电脑** 与 **iPhone / iPad (iOS 原生 SwiftUI + VPN)** 的一站式**自动家宽筛选、单出口防漂移锁定、多账号并发与防泄漏系统级代理**工具。
+
+---
+
+## v1.1.1 关键修复
+
+1. **彻底修复 URnetwork 账号授权码登录与 API Key 接口**
+   - 修复 Windows 端所有 API 请求 DTO 缺失 `[JsonPropertyName]` 导致的 snake_case 反序列化失败（授权码 `auth_code`、API Key `api_key`、收藏回连 `provider_client_id`、系统代理接管 `force_takeover` 此前全部失效）。
+   - 新增官方推荐的 **账号密码登录接口**（`POST /auth/login-with-password`，Windows & iOS 双端同步支持）。
+   - 增强上游 `/auth/code-login` 与 `/account/api-key` 响应兼容（同时解析顶层与嵌套 `network.by_jwt` / `api_key` 对象），取消静默吞错并在失败时自动回退保留有效会话 JWT，API Key 输入自动清理引号与 `Bearer ` 前缀。
+2. **彻底修复全部 iPhone 导入与扫码功能**
+   - 小火箭（Shadowrocket）导入改用 **URL-Safe Base64（无 `=`、无 `/`）+ 紧凑 ASCII 备注**，区分「扫一扫纯节点 URI（`http://...`）」与「Safari 一键唤起（`shadowrocket://add/...`）」及「`sub://` 订阅扫码」。
+   - 内置纯 JS 离线二维码引擎升级至 **QR v1–v20（最高 858 字节，标准 4 模块静默区）**，不再因长 Token 生成失败。
+   - Web 控制台默认监听局域网 `0.0.0.0:18789`（代理端口 `18790` 仍受局域网共享开关控制），优化真实物理网卡 IP 识别（过滤 Docker/Hyper-V/WSL/Tailscale/ZeroTier 等虚拟网卡）。
+   - 修复 iPhone Safari HTTP 局域网下的**剪贴板复制失效**（预取导出缓存保持同步用户手势 + iOS 兼容降级与手动全选弹窗）。
+   - 移除普通 iPhone 无法安装的受监管 `.mobileconfig`，新增 **Stash / Clash / Surge / Loon / Quantumult X** 完整配置（补齐 iOS 端 Clash `rules:`、Loon 密码引号、QX `over-tls=false`）及 **iPhone Wi-Fi / PAC 指引弹窗**。
+3. **测试覆盖**：新增 DTO 反序列化、嵌套 auth/api-key 解析与 URL-Safe Base64 测试，Windows 自动化测试扩展至 **19 项全部通过**。
 
 ---
 

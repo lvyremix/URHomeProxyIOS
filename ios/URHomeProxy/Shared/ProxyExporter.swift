@@ -7,11 +7,33 @@ public enum ProxyExporter {
         return "UR-\(r.countryCode)-\(tag)-\(ispClean.isEmpty ? "Home" : String(ispClean))-\(r.ip)"
     }
 
-    public static func shadowrocketDeepLink(_ r: LockedResidentialResult) -> URL? {
+    public static func asciiNodeName(_ r: LockedResidentialResult) -> String {
+        let ispClean = (r.isp ?? "Home").filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }.prefix(12)
+        return "UR-\(r.countryCode)-\(ispClean.isEmpty ? "Home" : String(ispClean))-\(r.ip)"
+    }
+
+    public static func urlSafeBase64NoPad(_ text: String) -> String {
+        Data(text.utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "="))
+    }
+
+    public static func shadowrocketNodeUri(_ r: LockedResidentialResult) -> String {
         let raw = "\(r.proxy.authToken):x@\(r.proxy.proxyHost):\(r.proxy.httpProxyPort)"
-        let b64 = Data(raw.utf8).base64EncodedString()
+        let b64 = urlSafeBase64NoPad(raw)
+        let remark = asciiNodeName(r).addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "URHome"
+        return "http://\(b64)?remarks=\(remark)"
+    }
+
+    public static func shadowrocketDeepLink(_ r: LockedResidentialResult) -> URL? {
+        return URL(string: "shadowrocket://add/\(shadowrocketNodeUri(r))")
+    }
+
+    public static func standardUriLine(_ r: LockedResidentialResult) -> String {
         let remark = nodeName(r).addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "URHome"
-        return URL(string: "shadowrocket://add/http://\(b64)?remarks=\(remark)")
+        let tok = r.proxy.authToken.addingPercentEncoding(withAllowedCharacters: .urlUserAllowed) ?? r.proxy.authToken
+        return "http://\(tok):x@\(r.proxy.proxyHost):\(r.proxy.httpProxyPort)#\(remark)"
     }
 
     public static func httpsProxyUrl(_ r: LockedResidentialResult) -> String {
@@ -20,23 +42,7 @@ public enum ProxyExporter {
     }
 
     public static func clashYaml(_ r: LockedResidentialResult) -> String {
-        let name = nodeName(r)
-        return """
-        proxies:
-          - name: "\(name)"
-            type: http
-            server: \(r.proxy.proxyHost)
-            port: \(r.proxy.httpProxyPort)
-            username: "\(r.proxy.authToken)"
-            password: "x"
-            tls: false
-        proxy-groups:
-          - name: "UR-家宽锁定"
-            type: select
-            proxies:
-              - "\(name)"
-              - DIRECT
-        """
+        clashYamlPool([r])
     }
 
     public static func surgeLine(_ r: LockedResidentialResult) -> String {
@@ -44,17 +50,41 @@ public enum ProxyExporter {
     }
 
     public static func loonLine(_ r: LockedResidentialResult) -> String {
-        "\(nodeName(r)) = http, \(r.proxy.proxyHost), \(r.proxy.httpProxyPort), \(r.proxy.authToken), x"
+        "\(nodeName(r)) = http, \(r.proxy.proxyHost), \(r.proxy.httpProxyPort), \(r.proxy.authToken), \"x\""
     }
 
     public static func quantumultXLine(_ r: LockedResidentialResult) -> String {
-        "http=\(r.proxy.proxyHost):\(r.proxy.httpProxyPort), username=\(r.proxy.authToken), password=x, tag=\(nodeName(r))"
+        "http=\(r.proxy.proxyHost):\(r.proxy.httpProxyPort), username=\(r.proxy.authToken), password=x, over-tls=false, tag=\(nodeName(r))"
+    }
+
+    public static func singBoxJson(_ nodes: [LockedResidentialResult]) -> String {
+        var outbounds: [[String: Any]] = nodes.map { r in
+            [
+                "type": "http",
+                "tag": nodeName(r),
+                "server": r.proxy.proxyHost,
+                "server_port": r.proxy.httpProxyPort,
+                "username": r.proxy.authToken,
+                "password": "x"
+            ]
+        }
+        outbounds.append(["type": "direct", "tag": "direct"])
+        let obj: [String: Any] = ["outbounds": outbounds]
+        guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
+              let str = String(data: data, encoding: .utf8) else {
+            return "{}"
+        }
+        return str
     }
 
     public static func clashYamlPool(_ nodes: [LockedResidentialResult]) -> String {
         guard !nodes.isEmpty else { return "" }
         var lines = [
-            "# URHomeProxy v1.1.0 多国家宽聚合配置",
+            "# URHomeProxy v1.1.1 多国家宽聚合配置",
+            "mixed-port: 7890",
+            "allow-lan: false",
+            "mode: rule",
+            "log-level: info",
             "proxies:"
         ]
         var names: [String] = []
@@ -90,6 +120,15 @@ public enum ProxyExporter {
             ]
             for n in names { lines.append("      - \"\(n)\"") }
         }
+        lines += [
+            "rules:",
+            "  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
+            "  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
+            "  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
+            "  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+            "  - DOMAIN-SUFFIX,local,DIRECT",
+            "  - MATCH,UR-家宽手动选择"
+        ]
         return lines.joined(separator: "\n")
     }
 
