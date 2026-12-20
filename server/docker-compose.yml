@@ -1,0 +1,20 @@
+services:
+  urhomeproxy:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    container_name: urhomeproxy-server
+    restart: unless-stopped
+    ports:
+      - "18789:18789"
+    environment:
+      - URHOME_PORT=18789
+      # 强烈建议修改为你自己的强密码；留空则首次启动自动生成并打印在日志中
+      - URHOME_PASSWORD=${URHOME_PASSWORD:-}
+      # 可选：填写你的公网 HTTPS 域名，生成订阅链接/二维码时自动使用该域名
+      - URHOME_PUBLIC_URL=${URHOME_PUBLIC_URL:-}
+      # 可选：自定义 AES-256-GCM 加密主密钥（留空则自动生成至 /data/.master.key）
+      - URHOME_MASTER_KEY=${URHOME_MASTER_KEY:-}
+      - URHOME_TRUST_PROXY=true
+    volumes:
+      - ./data:/data

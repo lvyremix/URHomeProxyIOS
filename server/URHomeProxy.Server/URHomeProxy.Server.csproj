@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>URHomeProxy.Server</AssemblyName>
+    <RootNamespace>URHomeProxy.Server</RootNamespace>
+    <Version>1.2.1</Version>
+    <Product>URHomeProxy Server</Product>
+    <Description>URnetwork 自动家宽优选 Web 服务端（支持 Docker / Linux / 手机与 PC 浏览器直连 + 自动订阅）</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\windows\URHomeProxy\Core\**\*.cs" Link="Shared\Core\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="..\..\windows\URHomeProxy\Data\**\*.cs" Link="Shared\Data\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="..\..\windows\URHomeProxy\Models\**\*.cs" Link="Shared\Models\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="..\..\windows\URHomeProxy\WebUI\IndexHtml.cs" Link="Shared\WebUI\IndexHtml.cs" />
+  </ItemGroup>
+</Project>

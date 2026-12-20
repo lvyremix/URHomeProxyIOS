@@ -1,6 +1,9 @@
 # .NET / Windows build intermediates
 windows/**/bin/
 windows/**/obj/
+server/**/bin/
+server/**/obj/
+server/data/
 *.user
 *.suo
 

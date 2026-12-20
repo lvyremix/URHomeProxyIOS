@@ -1,0 +1,59 @@
+name: Build Server (Linux / Docker)
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'server/**'
+      - 'windows/URHomeProxy/Core/**'
+      - 'windows/URHomeProxy/Data/**'
+      - 'windows/URHomeProxy/Models/**'
+      - 'windows/URHomeProxy/WebUI/**'
+      - '.github/workflows/build-server.yml'
+  workflow_dispatch:
+
+jobs:
+  build-server:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build & Publish Linux Server
+        run: |
+          dotnet publish server/URHomeProxy.Server/URHomeProxy.Server.csproj -c Release -r linux-x64 --self-contained false -o dist/server-linux-x64
+          ls -lh dist/server-linux-x64
+
+      - name: Smoke Test Server Auth & Health Endpoint
+        run: |
+          URHOME_PORT=19789 URHOME_PASSWORD=ci-test-pass URHOME_DATA_DIR=/tmp/urhome-ci-data \
+            dotnet dist/server-linux-x64/URHomeProxy.Server.dll &
+          PID=$!
+          trap "kill $PID 2>/dev/null || true" EXIT
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:19789/healthz >/dev/null 2>&1; then break; fi
+            sleep 0.5
+          done
+          curl -fsS http://127.0.0.1:19789/healthz | grep -q '"ok":true'
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:19789/api/state)" = "401"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:19789/)" = "302"
+          curl -fsS -c /tmp/cookies.txt -X POST -H "Content-Type: application/json" \
+            -d '{"password":"ci-test-pass"}' http://127.0.0.1:19789/api/server/login | grep -q '"ok":true'
+          curl -fsS -b /tmp/cookies.txt http://127.0.0.1:19789/api/server/info | grep -q '"server_mode":true'
+          echo "Server smoke tests passed!"
+
+      - name: Build Docker Image (verify Dockerfile)
+        run: |
+          docker build -f server/Dockerfile -t urhomeproxy-server:ci .
+
+      - name: Upload Server Bundle Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: URHomeProxy-Server-linux-x64
+          path: dist/server-linux-x64
+          retention-days: 30
