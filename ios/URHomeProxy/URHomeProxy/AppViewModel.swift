@@ -1016,6 +1016,11 @@ public final class AppViewModel: ObservableObject {
 
                     try? await client.removeClient(token: acc.token, clientId: proxy.clientId)
                     unconfirmedByAccount.removeValue(forKey: acc.id)
+                    if report.verdict == "bridge_error" {
+                        alertMessage = report.reason
+                        appendLog("error", "⛔ 本地探测桥异常，已立即停止优选（未污染节点缓存）：\(report.reason)")
+                        return
+                    }
                     recordCache(providerId: candidate?.clientId, countryCode: country.countryCode, verdict: report.verdict, reason: report.reason)
                     if let cid = candidate?.clientId, ["datacenter", "blacklist", "high_risk", "dead"].contains(report.verdict) {
                         badBatch[String(cid.prefix(7)), default: 0] += 1

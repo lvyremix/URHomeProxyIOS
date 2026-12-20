@@ -18,7 +18,7 @@ struct ContentView: View {
                 FavoritesSectionView()
                 LogsSectionView()
             }
-            .navigationTitle("URHomeProxy v1.2.0")
+            .navigationTitle("URHomeProxy v1.2.1")
             .sheet(isPresented: $showAuthSheet) { AuthSheetView() }
             .sheet(isPresented: $showCountryPicker) { CountryPickerSheet() }
             .sheet(isPresented: $showExportSheet) {

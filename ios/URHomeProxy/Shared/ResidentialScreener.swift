@@ -251,7 +251,7 @@ public actor ResidentialScreener {
             bridge = try await LocalProxyBridge.start(upstream: proxy)
         } catch {
             onStage?(StageOutcome(stage: "single_exit", status: "fail", summary: "启动本地探测桥失败：\(error.localizedDescription)"))
-            return failReport(verdict: "dead", reason: "探测桥异常", ip: nil, ms: 0, probes: "0/5")
+            return failReport(verdict: "bridge_error", reason: "本地探测桥异常：\(error.localizedDescription)", ip: nil, ms: 0, probes: "0/5")
         }
         let proxiedSession = bridge.makeURLSession(timeoutSeconds: 9.0)
         defer {

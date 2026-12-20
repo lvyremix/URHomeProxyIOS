@@ -1,15 +1,213 @@
+import Darwin
 import Foundation
 import Network
 import NetworkExtension
 
+/// Non-blocking Darwin loopback client socket for PacketTunnelProvider.
+/// Avoids NWListener's `requiredLocalEndpoint` + `.any` POSIX EINVAL (error 22) bug on iOS devices.
+private final class TunnelLoopbackSocket {
+    private struct WriteItem {
+        let data: Data
+        var offset: Int
+        let completion: ((Bool) -> Void)?
+    }
+
+    private let fd: Int32
+    private let queue: DispatchQueue
+    private var readSource: DispatchSourceRead?
+    private var writeSource: DispatchSourceWrite?
+    private var activeSources = 0
+    private var fdClosed = false
+    private var isClosed = false
+    private var writeQueue: [WriteItem] = []
+    private var readBuffer = Data()
+    private var onReadChunk: ((Data?, Bool) -> Void)?
+    private var onClosed: (() -> Void)?
+
+    init(fd: Int32, queue: DispatchQueue, onClosed: (() -> Void)? = nil) {
+        self.fd = fd
+        self.queue = queue
+        self.onClosed = onClosed
+
+        var noSig: Int32 = 1
+        Darwin.setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSig, socklen_t(MemoryLayout<Int32>.size))
+        let flags = Darwin.fcntl(fd, F_GETFL, 0)
+        if flags >= 0 {
+            _ = Darwin.fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        }
+
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+        self.readSource = source
+        self.activeSources = 1
+        source.setEventHandler { [weak self] in
+            self?.drainRead()
+        }
+        source.setCancelHandler { [weak self] in
+            self?.sourceDidCancel()
+        }
+        source.resume()
+    }
+
+    func setReadHandler(_ handler: @escaping (Data?, Bool) -> Void) {
+        onReadChunk = handler
+        if !readBuffer.isEmpty {
+            let buffered = readBuffer
+            readBuffer.removeAll(keepingCapacity: false)
+            handler(buffered, false)
+        }
+    }
+
+    func clearReadHandler() {
+        onReadChunk = nil
+    }
+
+    func send(_ data: Data, completion: ((Bool) -> Void)? = nil) {
+        guard !isClosed else {
+            completion?(false)
+            return
+        }
+        if data.isEmpty {
+            completion?(true)
+            return
+        }
+        writeQueue.append(WriteItem(data: data, offset: 0, completion: completion))
+        flushWrites()
+    }
+
+    func close() {
+        guard !isClosed else { return }
+        isClosed = true
+        onReadChunk = nil
+        readBuffer.removeAll(keepingCapacity: false)
+
+        let pending = writeQueue
+        writeQueue.removeAll(keepingCapacity: false)
+
+        if let rs = readSource {
+            readSource = nil
+            rs.cancel()
+        }
+        if let ws = writeSource {
+            writeSource = nil
+            ws.cancel()
+        }
+
+        for item in pending {
+            item.completion?(false)
+        }
+        let cb = onClosed
+        onClosed = nil
+        cb?()
+    }
+
+    private func drainRead() {
+        guard !isClosed else { return }
+        var temp = [UInt8](repeating: 0, count: 16384)
+        while !isClosed {
+            let count = temp.withUnsafeMutableBytes { rawBuf -> Int in
+                guard let base = rawBuf.baseAddress else { return -1 }
+                return Darwin.recv(fd, base, rawBuf.count, 0)
+            }
+            if count > 0 {
+                let chunk = Data(bytes: temp, count: count)
+                if let handler = onReadChunk {
+                    handler(chunk, false)
+                } else {
+                    if readBuffer.count + chunk.count > 1_048_576 {
+                        close()
+                        return
+                    }
+                    readBuffer.append(chunk)
+                }
+            } else if count == 0 {
+                if let handler = onReadChunk {
+                    onReadChunk = nil
+                    handler(nil, true)
+                }
+                close()
+                return
+            } else {
+                let e = errno
+                if e == EAGAIN || e == EWOULDBLOCK { return }
+                if e == EINTR { continue }
+                if let handler = onReadChunk {
+                    onReadChunk = nil
+                    handler(nil, true)
+                }
+                close()
+                return
+            }
+        }
+    }
+
+    private func flushWrites() {
+        while !isClosed && !writeQueue.isEmpty {
+            var item = writeQueue[0]
+            let remaining = item.data.count - item.offset
+            let written: Int = item.data.withUnsafeBytes { rawBuf in
+                guard let base = rawBuf.baseAddress else { return -1 }
+                return Darwin.send(fd, base.advanced(by: item.offset), remaining, 0)
+            }
+            if written > 0 {
+                item.offset += written
+                if item.offset >= item.data.count {
+                    writeQueue.removeFirst()
+                    item.completion?(true)
+                } else {
+                    writeQueue[0] = item
+                }
+            } else if written < 0 {
+                let e = errno
+                if e == EINTR { continue }
+                if e == EAGAIN || e == EWOULDBLOCK {
+                    ensureWriteSource()
+                    return
+                }
+                close()
+                return
+            } else {
+                close()
+                return
+            }
+        }
+        if writeQueue.isEmpty, let ws = writeSource {
+            writeSource = nil
+            ws.cancel()
+        }
+    }
+
+    private func ensureWriteSource() {
+        guard !isClosed, writeSource == nil else { return }
+        let source = DispatchSource.makeWriteSource(fileDescriptor: fd, queue: queue)
+        self.writeSource = source
+        self.activeSources += 1
+        source.setEventHandler { [weak self] in
+            self?.flushWrites()
+        }
+        source.setCancelHandler { [weak self] in
+            self?.sourceDidCancel()
+        }
+        source.resume()
+    }
+
+    private func sourceDidCancel() {
+        activeSources -= 1
+        if activeSources <= 0 && !fdClosed {
+            fdClosed = true
+            Darwin.close(fd)
+        }
+    }
+}
+
 /// Native iOS NetworkExtension PacketTunnelProvider.
-/// Binds strictly to 127.0.0.1:<ephemeral> inside the extension process, transparently injects
+/// Binds strictly to 127.0.0.1:<ephemeral> inside the extension process via BSD socket, transparently injects
 /// URnetwork's preemptive Proxy-Authorization header upstream, and attaches NEProxySettings so
 /// iOS system HTTP/HTTPS traffic flows cleanly through the locked residential IP with zero auth popups.
 final class PacketTunnelProvider: NEPacketTunnelProvider {
-    private var listener: NWListener?
+    private var acceptSource: DispatchSourceRead?
     private let queue = DispatchQueue(label: "com.urhomeproxy.tunnel.relay", qos: .userInitiated)
     private let statsLock = NSLock()
+    private var activeClients: [ObjectIdentifier: TunnelLoopbackSocket] = [:]
     private var upstreamHost = ""
     private var upstreamPort: UInt16 = 0
     private var authHeader = ""
@@ -39,46 +237,123 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         self.lockedIp = (cfg["locked_ip"] as? String) ?? ""
         let globalMode = (cfg["global_mode"] as? Bool) ?? false
 
-        do {
-            let params = NWParameters.tcp
-            params.allowLocalEndpointReuse = true
-            // Strictly bind loopback only (never expose proxy on Wi-Fi or trigger Local Network prompt)
-            params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+        let listenFd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard listenFd >= 0 else {
+            let e = errno
+            completionHandler(NSError(
+                domain: "URHomeProxyTunnel",
+                code: Int(e),
+                userInfo: [NSLocalizedDescriptionKey: "创建隧道本地中继失败：errno=\(e)"]
+            ))
+            return
+        }
 
-            let nwListener = try NWListener(using: params)
-            self.listener = nwListener
+        var yes: Int32 = 1
+        Darwin.setsockopt(listenFd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+        Darwin.setsockopt(listenFd, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
 
-            var completed = false
-            nwListener.stateUpdateHandler = { [weak self] state in
-                guard let self else { return }
-                switch state {
-                case .ready:
-                    guard !completed, let localPort = nwListener.port?.rawValue else { return }
-                    completed = true
-                    self.applyNetworkSettings(localProxyPort: Int(localPort), globalMode: globalMode, completion: completionHandler)
-                case .failed(let err):
-                    if !completed {
-                        completed = true
-                        completionHandler(err)
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        // Strictly bind loopback only (never expose proxy on Wi-Fi or trigger Local Network prompt)
+        addr.sin_addr = in_addr(s_addr: UInt32(0x7f000001).bigEndian)
+
+        let bindOk = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(listenFd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bindOk == 0 else {
+            let e = errno
+            Darwin.close(listenFd)
+            completionHandler(NSError(
+                domain: "URHomeProxyTunnel",
+                code: Int(e),
+                userInfo: [NSLocalizedDescriptionKey: "绑定 127.0.0.1 失败：errno=\(e)"]
+            ))
+            return
+        }
+
+        guard Darwin.listen(listenFd, 64) == 0 else {
+            let e = errno
+            Darwin.close(listenFd)
+            completionHandler(NSError(
+                domain: "URHomeProxyTunnel",
+                code: Int(e),
+                userInfo: [NSLocalizedDescriptionKey: "监听隧道本地中继失败：errno=\(e)"]
+            ))
+            return
+        }
+
+        var assigned = sockaddr_in()
+        var assignedLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let nameOk = withUnsafeMutablePointer(to: &assigned) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.getsockname(listenFd, $0, &assignedLen)
+            }
+        }
+        guard nameOk == 0 else {
+            let e = errno
+            Darwin.close(listenFd)
+            completionHandler(NSError(
+                domain: "URHomeProxyTunnel",
+                code: Int(e),
+                userInfo: [NSLocalizedDescriptionKey: "读取隧道本地端口失败：errno=\(e)"]
+            ))
+            return
+        }
+
+        let localPort = Int(UInt16(bigEndian: assigned.sin_port))
+        let flags = Darwin.fcntl(listenFd, F_GETFL, 0)
+        if flags >= 0 {
+            _ = Darwin.fcntl(listenFd, F_SETFL, flags | O_NONBLOCK)
+        }
+
+        let source = DispatchSource.makeReadSource(fileDescriptor: listenFd, queue: queue)
+        self.acceptSource = source
+        source.setCancelHandler {
+            Darwin.close(listenFd)
+        }
+        source.setEventHandler { [weak self] in
+            guard let self else { return }
+            while true {
+                var clientAddr = sockaddr_in()
+                var clientLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+                let clientFd = withUnsafeMutablePointer(to: &clientAddr) {
+                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        Darwin.accept(listenFd, $0, &clientLen)
                     }
-                default:
+                }
+                if clientFd < 0 {
+                    if errno == EINTR { continue }
                     break
                 }
+                self.handleClientConnection(fd: clientFd)
             }
-
-            nwListener.newConnectionHandler = { [weak self] clientConn in
-                self?.handleClientConnection(clientConn)
-            }
-            nwListener.start(queue: queue)
-        } catch {
-            completionHandler(error)
         }
+        source.resume()
+
+        applyNetworkSettings(localProxyPort: localPort, globalMode: globalMode, completion: completionHandler)
     }
 
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
-        listener?.cancel()
-        listener = nil
-        completionHandler()
+        if let src = acceptSource {
+            acceptSource = nil
+            src.cancel()
+        }
+        queue.async { [weak self] in
+            guard let self else {
+                completionHandler()
+                return
+            }
+            let clients = Array(self.activeClients.values)
+            self.activeClients.removeAll()
+            for client in clients {
+                client.close()
+            }
+            completionHandler()
+        }
     }
 
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
@@ -143,28 +418,38 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     // MARK: - Loopback Auth-Injecting HTTP CONNECT Relay
 
-    private func handleClientConnection(_ client: NWConnection) {
+    private func handleClientConnection(fd: Int32) {
         adjustActive(delta: 1)
-        client.start(queue: queue)
-        readHttpRequestHead(from: client, buffer: Data()) { [weak self] headData, leftover in
-            guard let self else { client.cancel(); return }
+        var clientBox: TunnelLoopbackSocket?
+        let client = TunnelLoopbackSocket(fd: fd, queue: queue) { [weak self] in
+            guard let self else { return }
+            if let cb = clientBox {
+                self.activeClients.removeValue(forKey: ObjectIdentifier(cb))
+            }
+            self.adjustActive(delta: -1)
+        }
+        clientBox = client
+        activeClients[ObjectIdentifier(client)] = client
+
+        readHttpRequestHead(from: client) { [weak self] headData, leftover in
+            guard let self else { client.close(); return }
             guard let headData, !headData.isEmpty,
                   let headText = String(data: headData, encoding: .isoLatin1) else {
-                self.closePair(client, nil)
+                client.close()
                 return
             }
             let lines = headText.components(separatedBy: "\r\n")
-            guard let first = lines.first else { self.closePair(client, nil); return }
+            guard let first = lines.first else { client.close(); return }
             let parts = first.split(separator: " ")
-            guard parts.count >= 3 else { self.closePair(client, nil); return }
+            guard parts.count >= 3 else { client.close(); return }
             let method = String(parts[0]).uppercased()
             let target = String(parts[1])
 
             if isBlockedByKillSwitch() {
                 let blocked = Data("HTTP/1.1 503 Kill Switch Active\r\nConnection: close\r\n\r\n".utf8)
-                client.send(content: blocked, completion: .contentProcessed { _ in
-                    self.closePair(client, nil)
-                })
+                client.send(blocked) { _ in
+                    client.close()
+                }
                 return
             }
 
@@ -176,9 +461,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
-    private func openUpstreamConnect(client: NWConnection, authority: String, leftover: Data) {
+    private static func isHttp200StatusLine(_ line: String) -> Bool {
+        let parts = line.split(separator: " ", omittingEmptySubsequences: true)
+        return parts.count >= 2 && parts[1] == "200"
+    }
+
+    private func openUpstreamConnect(client: TunnelLoopbackSocket, authority: String, leftover: Data) {
         guard let upPort = NWEndpoint.Port(rawValue: upstreamPort) else {
-            closePair(client, nil)
+            client.close()
             return
         }
         let upstream = NWConnection(host: NWEndpoint.Host(upstreamHost), port: upPort, using: .tcp)
@@ -192,35 +482,36 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     "Proxy-Authorization: \(self.authHeader)\r\n" +
                     "Proxy-Connection: keep-alive\r\n\r\n"
                 upstream.send(content: Data(connectFrame.utf8), completion: .contentProcessed { err in
-                    if err != nil { self.closePair(client, upstream); return }
+                    if err != nil { client.close(); upstream.cancel(); return }
                     self.readHttpRequestHead(from: upstream, buffer: Data()) { respHead, upLeftover in
                         guard let respHead,
                               let line = String(data: respHead, encoding: .isoLatin1)?.components(separatedBy: "\r\n").first,
-                              line.contains(" 200 ") else {
+                              Self.isHttp200StatusLine(line) else {
                             let fail = Data("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n".utf8)
-                            client.send(content: fail, completion: .contentProcessed { _ in
-                                self.closePair(client, upstream)
-                            })
+                            client.send(fail) { _ in
+                                client.close()
+                                upstream.cancel()
+                            }
                             return
                         }
                         let ok = Data("HTTP/1.1 200 Connection Established\r\n\r\n".utf8)
-                        client.send(content: ok, completion: .contentProcessed { sendErr in
-                            if sendErr != nil { self.closePair(client, upstream); return }
+                        client.send(ok) { sentOk in
+                            guard sentOk else { client.close(); upstream.cancel(); return }
                             if !leftover.isEmpty {
                                 self.addBytes(up: leftover.count, down: 0)
                                 upstream.send(content: leftover, completion: .idempotent)
                             }
                             if !upLeftover.isEmpty {
                                 self.addBytes(up: 0, down: upLeftover.count)
-                                client.send(content: upLeftover, completion: .idempotent)
+                                client.send(upLeftover)
                             }
-                            self.pipe(from: client, to: upstream, isUpload: true, peerToRelease: true)
-                            self.pipe(from: upstream, to: client, isUpload: false, peerToRelease: false)
-                        })
+                            self.pipe(client: client, upstream: upstream)
+                        }
                     }
                 })
             case .failed:
-                self.closePair(client, upstream)
+                client.close()
+                upstream.cancel()
             default:
                 break
             }
@@ -228,8 +519,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         upstream.start(queue: queue)
     }
 
-    private func forwardPlainHttp(client: NWConnection, lines: [String], leftover: Data) {
-        guard let upPort = NWEndpoint.Port(rawValue: upstreamPort) else { closePair(client, nil); return }
+    private func forwardPlainHttp(client: TunnelLoopbackSocket, lines: [String], leftover: Data) {
+        guard let upPort = NWEndpoint.Port(rawValue: upstreamPort) else { client.close(); return }
         let upstream = NWConnection(host: NWEndpoint.Host(upstreamHost), port: upPort, using: .tcp)
         upstream.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
@@ -244,17 +535,36 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 let reqBytes = Data((rebuilt.joined(separator: "\r\n") + "\r\n\r\n").utf8) + leftover
                 self.addBytes(up: reqBytes.count, down: 0)
                 upstream.send(content: reqBytes, completion: .contentProcessed { err in
-                    if err != nil { self.closePair(client, upstream); return }
-                    self.pipe(from: client, to: upstream, isUpload: true, peerToRelease: true)
-                    self.pipe(from: upstream, to: client, isUpload: false, peerToRelease: false)
+                    if err != nil { client.close(); upstream.cancel(); return }
+                    self.pipe(client: client, upstream: upstream)
                 })
             case .failed:
-                self.closePair(client, upstream)
+                client.close()
+                upstream.cancel()
             default:
                 break
             }
         }
         upstream.start(queue: queue)
+    }
+
+    private func readHttpRequestHead(from client: TunnelLoopbackSocket, completion: @escaping (Data?, Data) -> Void) {
+        var acc = Data()
+        let delimiter = Data("\r\n\r\n".utf8)
+        client.setReadHandler { data, isClosed in
+            if let data { acc.append(data) }
+            if let sep = acc.range(of: delimiter) {
+                let head = Data(acc[..<sep.lowerBound])
+                let rest = Data(acc[sep.upperBound...])
+                client.clearReadHandler()
+                completion(head, rest)
+                return
+            }
+            if isClosed || acc.count > 32768 {
+                client.clearReadHandler()
+                completion(nil, Data())
+            }
+        }
     }
 
     private func readHttpRequestHead(from conn: NWConnection, buffer: Data, completion: @escaping (Data?, Data) -> Void) {
@@ -263,9 +573,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             var acc = buffer
             if let data { acc.append(data) }
             if let sep = acc.range(of: Data("\r\n\r\n".utf8)) {
-                let head = Data(acc[..<sep.lowerBound])
-                let rest = Data(acc[sep.upperBound...])
-                completion(head, rest)
+                completion(Data(acc[..<sep.lowerBound]), Data(acc[sep.upperBound...]))
                 return
             }
             if isComplete || error != nil || acc.count > 32768 {
@@ -276,30 +584,43 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
-    private func pipe(from src: NWConnection, to dst: NWConnection, isUpload: Bool, peerToRelease: Bool) {
-        src.receive(minimumIncompleteLength: 1, maximumLength: 16384) { [weak self] data, _, isComplete, error in
-            guard let self else { src.cancel(); dst.cancel(); return }
+    private func pipe(client: TunnelLoopbackSocket, upstream: NWConnection) {
+        client.setReadHandler { [weak self] data, isClosed in
+            guard let self else { client.close(); upstream.cancel(); return }
             if let data, !data.isEmpty {
-                self.addBytes(up: isUpload ? data.count : 0, down: isUpload ? 0 : data.count)
-                dst.send(content: data, completion: .contentProcessed { sendErr in
-                    if sendErr != nil || isComplete || error != nil {
-                        if peerToRelease { self.closePair(src, dst) }
-                        else { src.cancel(); dst.cancel() }
-                    } else {
-                        self.pipe(from: src, to: dst, isUpload: isUpload, peerToRelease: peerToRelease)
+                self.addBytes(up: data.count, down: 0)
+                upstream.send(content: data, completion: .contentProcessed { sendErr in
+                    if sendErr != nil {
+                        client.close()
+                        upstream.cancel()
                     }
                 })
-            } else {
-                if peerToRelease { self.closePair(src, dst) }
-                else { src.cancel(); dst.cancel() }
+            } else if isClosed {
+                client.close()
+                upstream.cancel()
             }
         }
+        pipeUpstreamToClient(from: upstream, to: client)
     }
 
-    private func closePair(_ client: NWConnection, _ upstream: NWConnection?) {
-        client.cancel()
-        upstream?.cancel()
-        adjustActive(delta: -1)
+    private func pipeUpstreamToClient(from src: NWConnection, to dst: TunnelLoopbackSocket) {
+        src.receive(minimumIncompleteLength: 1, maximumLength: 16384) { [weak self] data, _, isComplete, error in
+            guard let self else { src.cancel(); dst.close(); return }
+            if let data, !data.isEmpty {
+                self.addBytes(up: 0, down: data.count)
+                dst.send(data) { sentOk in
+                    if !sentOk || isComplete || error != nil {
+                        src.cancel()
+                        dst.close()
+                    } else {
+                        self?.pipeUpstreamToClient(from: src, to: dst)
+                    }
+                }
+            } else {
+                src.cancel()
+                dst.close()
+            }
+        }
     }
 
     private func adjustActive(delta: Int) {
