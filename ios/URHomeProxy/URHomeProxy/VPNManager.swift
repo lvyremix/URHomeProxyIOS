@@ -12,13 +12,43 @@ public struct TunnelTrafficStats: Sendable {
 public final class VPNManager: ObservableObject {
     @Published public private(set) var status: NEVPNStatus = .disconnected
     @Published public private(set) var lastError: String?
+    @Published public private(set) var vpnSupported: Bool = VPNManager.defaultVpnSupported
+    @Published public private(set) var unavailableReason: String?
     @Published public private(set) var stats = TunnelTrafficStats(activeConnections: 0, bytesUp: 0, bytesDown: 0)
 
     private var manager: NETunnelProviderManager?
     private var observer: Any?
     private var statsTimer: Timer?
 
+    public static var isLiteBuild: Bool {
+        #if UR_LITE_BUILD
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    public static var isRunningInLiveContainer: Bool {
+        if ProcessInfo.processInfo.environment["LC_HOME_PATH"] != nil { return true }
+        return Bundle.main.bundleURL.path.localizedCaseInsensitiveContains("LiveContainer")
+    }
+
+    public static var isTunnelExtensionEmbedded: Bool {
+        guard let path = Bundle.main.builtInPlugInsURL?.appendingPathComponent("URHomeProxyTunnel.appex").path else {
+            return false
+        }
+        return FileManager.default.fileExists(atPath: path)
+    }
+
+    public static var defaultVpnSupported: Bool {
+        !isLiteBuild && !isRunningInLiveContainer && isTunnelExtensionEmbedded
+    }
+
     public init() {
+        if !vpnSupported {
+            unavailableReason = "当前为 LiveContainer / 免费自签轻量模式（无需系统 VPN 权限），锁定家宽后直接点「一键导入小火箭」或复制配置即可。"
+            return
+        }
         observer = NotificationCenter.default.addObserver(
             forName: .NEVPNStatusDidChange,
             object: nil,
@@ -52,6 +82,7 @@ public final class VPNManager: ObservableObject {
     }
 
     public func loadManager() async {
+        guard vpnSupported else { return }
         do {
             let managers = try await NETunnelProviderManager.loadAllFromPreferences()
             if let existing = managers.first {
@@ -60,11 +91,27 @@ public final class VPNManager: ObservableObject {
                 self.updateStatsPolling()
             }
         } catch {
-            self.lastError = error.localizedDescription
+            let desc = error.localizedDescription.lowercased()
+            let nsErr = error as NSError
+            if nsErr.domain == NEVPNErrorDomain
+                || desc.contains("permission")
+                || desc.contains("entitlement")
+                || desc.contains("read/write")
+                || desc.contains("denied") {
+                self.vpnSupported = false
+                self.unavailableReason = "当前签名证书不含 NetworkExtension (VPN) 权限（免费 Apple ID / LiveContainer 限制），请直接一键导入小火箭或复制配置使用。"
+                self.lastError = nil
+            } else {
+                self.lastError = error.localizedDescription
+            }
         }
     }
 
     public func connect(using locked: LockedResidentialResult, globalMode: Bool = false) async {
+        guard vpnSupported else {
+            lastError = nil
+            return
+        }
         lastError = nil
         do {
             let mgr = try await ensureManager()

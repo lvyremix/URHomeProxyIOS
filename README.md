@@ -72,9 +72,10 @@
 │   │   ├── URHomeProxy.exe                    # 自包含单文件 Windows x64 程序（双击即用，Release 下载）
 │   │   └── 启动说明.txt
 │   └── ios/
-│       ├── URHomeProxy-iOS-unsigned.ipa       # GitHub Actions macOS-15 编译的未签名 .ipa 安装包
+│       ├── URHomeProxy-iOS-unsigned.ipa       # 完整版（含内置系统 VPN 隧道，需 TrollStore 巨魔 / 付费开发者证书）
+│       ├── URHomeProxy-iOS-LC-Lite.ipa        # 轻量版（无 VPN 扩展/无特殊权限，LiveContainer / 免费自签零报错）
 │       ├── URHomeProxy-iOS-XcodeProject.zip   # 方案 B：完整原生 SwiftUI + VPN 工程压缩包
-│       ├── build-ios-ipa.sh                   # macOS 一键编译打包未签名 .ipa 脚本
+│       ├── build-ios-ipa.sh                   # macOS 一键编译打包双版本未签名 .ipa 脚本
 │       └── iOS构建与安装说明.md                # 云构建 .ipa 与真机安装指南
 ├── windows/                                   # .NET 10 Windows 源码与 25 项自动化测试
 ├── ios/URHomeProxy/                           # Swift 5.9 / SwiftUI / NEPacketTunnelProvider 源码
@@ -93,7 +94,8 @@
 ```
 
 ### iOS 端（生成 `.ipa`）
-- **无 Mac（推荐）**：直接下载 GitHub Release 中的 `URHomeProxy-iOS-unsigned.ipa`（支持 TrollStore / AltStore / SideStore / Sideloadly）。
+- **LiveContainer / 免费 Apple ID 自签（推荐）**：下载 GitHub Release 中的 **`URHomeProxy-iOS-LC-Lite.ipa`**（无 `NetworkExtension` 权限与 `.appex` 扩展，导入零报错，锁定家宽后一键导入小火箭 / Clash / Surge / Loon）。
+- **TrollStore（巨魔）/ 付费开发者证书**：下载 **`URHomeProxy-iOS-unsigned.ipa`**（完整版，支持内置系统 VPN 隧道）。
 - **有 Mac**：解压 `dist/ios/URHomeProxy-iOS-XcodeProject.zip` 后执行 `./build-ios-ipa.sh`，或运行 `xcodegen generate && open URHomeProxy.xcodeproj`。
 
 ---

@@ -36,7 +36,7 @@ public final class AppViewModel: ObservableObject {
     @Published public var skipCached = true
     @Published public var parallelMultiAccount = true
     @Published public var globalProxyMode = false
-    @Published public var autoConnectVpn = true
+    @Published public var autoConnectVpn = VPNManager.defaultVpnSupported
     @Published public var killSwitchEnabled = true
     @Published public var autoHealEnabled = true
 
@@ -431,7 +431,7 @@ public final class AppViewModel: ObservableObject {
             )
             applyLockedResult(locked, locationId: fav.countryLocationId)
             appendLog("ok", "⚡ 已秒回连收藏家宽：\(ip) · \(locked.purityTier)")
-            if autoConnectVpn {
+            if autoConnectVpn && vpn.vpnSupported {
                 await vpn.connect(using: locked, globalMode: globalProxyMode)
             }
         } catch {
@@ -869,7 +869,7 @@ public final class AppViewModel: ObservableObject {
                             )
                             applyLockedResult(locked, locationId: country.locationId)
                             appendLog("ok", "🎉 Pro 原生独占锁成功：\(ip)（\(locked.purityTier)）")
-                            if autoConnectVpn { await vpn.connect(using: locked, globalMode: globalProxyMode) }
+                            if autoConnectVpn && vpn.vpnSupported { await vpn.connect(using: locked, globalMode: globalProxyMode) }
                             return
                         }
                         try? await client.removeClient(token: proAcc.token, clientId: proxy.clientId)
@@ -1004,7 +1004,7 @@ public final class AppViewModel: ObservableObject {
                             )
                             applyLockedResult(locked, locationId: country.locationId)
                             appendLog("ok", "🎉 已锁定 \(country.chineseName) 家宽：\(ip)（\(locked.purityTier) \(report.purityScore)/100）")
-                            if autoConnectVpn {
+                            if autoConnectVpn && vpn.vpnSupported {
                                 await vpn.connect(using: locked, globalMode: globalProxyMode)
                             }
                             if autoUnlockCheck {

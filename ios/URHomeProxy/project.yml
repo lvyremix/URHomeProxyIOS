@@ -45,3 +45,20 @@ targets:
         CODE_SIGN_ENTITLEMENTS: URHomeProxyTunnel/URHomeProxyTunnel.entitlements
         SKIP_INSTALL: YES
         TARGETED_DEVICE_FAMILY: "1,2"
+  URHomeProxyLite:
+    type: application
+    platform: iOS
+    sources:
+      - path: URHomeProxy
+        excludes:
+          - Info.plist
+          - "*.entitlements"
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.urhomeproxy.lite
+        PRODUCT_NAME: URHomeProxy
+        INFOPLIST_FILE: URHomeProxy/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1,2"
+        OTHER_SWIFT_FLAGS: "$(inherited) -D UR_LITE_BUILD"

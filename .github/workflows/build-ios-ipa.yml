@@ -21,16 +21,23 @@ jobs:
           xcodebuild -version
           ls -d /Applications/Xcode*.app
 
-      - name: Build Unsigned IPA
+      - name: Build Unsigned IPAs (Full + LiveContainer Lite)
         working-directory: ios/URHomeProxy
         run: |
           chmod +x build-ios-ipa.sh
           ./build-ios-ipa.sh
-          ls -lh URHomeProxy-iOS-unsigned.ipa
+          ls -lh URHomeProxy-iOS-unsigned.ipa URHomeProxy-iOS-LC-Lite.ipa
 
-      - name: Upload Unsigned IPA Artifact
+      - name: Upload Unsigned IPA Artifact (Full VPN)
         uses: actions/upload-artifact@v4
         with:
           name: URHomeProxy-iOS-unsigned-ipa
           path: ios/URHomeProxy/URHomeProxy-iOS-unsigned.ipa
+          retention-days: 30
+
+      - name: Upload Unsigned IPA Artifact (LiveContainer Lite)
+        uses: actions/upload-artifact@v4
+        with:
+          name: URHomeProxy-iOS-LC-Lite-ipa
+          path: ios/URHomeProxy/URHomeProxy-iOS-LC-Lite.ipa
           retention-days: 30

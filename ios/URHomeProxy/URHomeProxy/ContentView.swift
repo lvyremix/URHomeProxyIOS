@@ -208,7 +208,9 @@ private struct HuntSectionView: View {
                 Toggle("锁定后自动检测流媒体 / AI 解锁", isOn: $vm.autoUnlockCheck)
                 Toggle("防泄漏保护 (漂移/离线断 VPN)", isOn: $vm.killSwitchEnabled)
                 Toggle("掉线自动重筛自愈", isOn: $vm.autoHealEnabled)
-                Toggle("锁定后自动启动系统 VPN", isOn: $vm.autoConnectVpn)
+                if vm.vpn.vpnSupported {
+                    Toggle("锁定后自动启动系统 VPN", isOn: $vm.autoConnectVpn)
+                }
                 Stepper("风险分上限：≤ \(vm.fraudMax)", value: $vm.fraudMax, in: 0...100, step: 5)
                 Stepper("延迟上限：≤ \(vm.latencyMaxMs)ms", value: $vm.latencyMaxMs, in: 500...10000, step: 500)
                 Stepper("最低下载测速：\(vm.minSpeedKbps) KB/s", value: $vm.minSpeedKbps, in: 0...5000, step: 100)
@@ -388,26 +390,32 @@ private struct LockedSectionView: View {
                 }
                 .padding(.vertical, 4)
 
-                Toggle("全局家宽模式（关闭则国内直连）", isOn: $vm.globalProxyMode)
+                if vm.vpn.vpnSupported {
+                    Toggle("全局家宽模式（关闭则国内直连）", isOn: $vm.globalProxyMode)
 
-                Button {
-                    Task {
-                        if vm.vpn.isConnected {
-                            vm.vpn.disconnect()
-                        } else {
-                            await vm.vpn.connect(using: locked, globalMode: vm.globalProxyMode)
+                    Button {
+                        Task {
+                            if vm.vpn.isConnected {
+                                vm.vpn.disconnect()
+                            } else {
+                                await vm.vpn.connect(using: locked, globalMode: vm.globalProxyMode)
+                            }
+                        }
+                    } label: {
+                        HStack {
+                            Image(systemName: vm.vpn.isConnected ? "stop.circle.fill" : "play.circle.fill")
+                            Text(vm.vpn.isConnected ? "断开 iOS 系统家宽代理 (\(vm.vpn.statusText))" : "连接 iOS 系统家宽代理")
+                                .fontWeight(.semibold)
+                            Spacer()
+                            Circle()
+                                .fill(vm.vpn.isConnected ? Color.green : Color.gray)
+                                .frame(width: 10, height: 10)
                         }
                     }
-                } label: {
-                    HStack {
-                        Image(systemName: vm.vpn.isConnected ? "stop.circle.fill" : "play.circle.fill")
-                        Text(vm.vpn.isConnected ? "断开 iOS 系统家宽代理 (\(vm.vpn.statusText))" : "连接 iOS 系统家宽代理")
-                            .fontWeight(.semibold)
-                        Spacer()
-                        Circle()
-                            .fill(vm.vpn.isConnected ? Color.green : Color.gray)
-                            .frame(width: 10, height: 10)
-                    }
+                } else {
+                    Label(vm.vpn.unavailableReason ?? "轻量模式：请直接一键导入小火箭或复制配置", systemImage: "info.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
 
                 HStack {
@@ -452,7 +460,7 @@ private struct LockedSectionView: View {
                     .foregroundStyle(.secondary)
             }
         } header: {
-            Text("3. 已锁定家宽与系统 VPN 代理")
+            Text(vm.vpn.vpnSupported ? "3. 已锁定家宽与系统 VPN 代理" : "3. 已锁定家宽与一键导出")
         } footer: {
             if let err = vm.vpn.lastError {
                 Text(err).foregroundColor(.red)
