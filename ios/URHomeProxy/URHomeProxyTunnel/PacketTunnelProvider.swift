@@ -220,13 +220,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
         guard let proto = protocolConfiguration as? NETunnelProviderProtocol,
               let cfg = proto.providerConfiguration,
+              cfg["upstream_tls"] as? Bool == true,
               let host = cfg["proxy_host"] as? String, !host.isEmpty,
               let portInt = cfg["proxy_port"] as? Int, portInt > 0 && portInt <= 65535,
               let token = cfg["auth_token"] as? String, !token.isEmpty else {
             completionHandler(NSError(
                 domain: "URHomeProxyTunnel",
                 code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "缺少已锁定的家宽代理配置，请先在主 App 中优选家宽"]
+                userInfo: [NSLocalizedDescriptionKey: "需要 HTTPS 配置，请在主 App 中重新连接节点"]
             ))
             return
         }
@@ -471,7 +472,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             client.close()
             return
         }
-        let upstream = NWConnection(host: NWEndpoint.Host(upstreamHost), port: upPort, using: .tcp)
+        let upstream = NWConnection(host: NWEndpoint.Host(upstreamHost), port: upPort, using: .tls)
         upstream.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
             switch state {
@@ -521,7 +522,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func forwardPlainHttp(client: TunnelLoopbackSocket, lines: [String], leftover: Data) {
         guard let upPort = NWEndpoint.Port(rawValue: upstreamPort) else { client.close(); return }
-        let upstream = NWConnection(host: NWEndpoint.Host(upstreamHost), port: upPort, using: .tcp)
+        let upstream = NWConnection(host: NWEndpoint.Host(upstreamHost), port: upPort, using: .tls)
         upstream.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
             switch state {

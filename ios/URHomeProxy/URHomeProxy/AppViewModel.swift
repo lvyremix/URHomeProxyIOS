@@ -474,7 +474,7 @@ public final class AppViewModel: ObservableObject {
                 alertMessage = "当前账号没有活跃代理，请直接选择国家点击「一键优选家宽」"
                 return
             }
-            appendLog("info", "开始无损检测当前代理 \(active.proxyHost):\(active.httpProxyPort)…")
+            appendLog("info", "开始无损检测当前 HTTPS 代理…")
             let cfg = HuntConfig(
                 countryLocationId: "", countryCode: "", countryName: "", mode: "fixed",
                 requireResidential: true, requireNative: strictNative, requireCleanBlacklist: true,
@@ -964,7 +964,7 @@ public final class AppViewModel: ObservableObject {
                     guard let proxy = created else { continue }
                     unconfirmedByAccount[acc.id] = proxy.clientId
 
-                    appendLog("info", "[\(acc.name)] [\(attempt)/\(currentLimit)] 预热 \(cfg.warmupSeconds)s · \(proxy.proxyHost):\(proxy.httpProxyPort)")
+                    appendLog("info", "[\(acc.name)] [\(attempt)/\(currentLimit)] 预热 \(cfg.warmupSeconds)s · HTTPS")
                     try await Task.sleep(nanoseconds: UInt64(cfg.warmupSeconds) * 1_000_000_000)
 
                     let report = await screener.analyze(proxy: proxy, config: cfg) { stage in

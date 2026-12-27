@@ -42,7 +42,7 @@ public static class ProxyExporters
         $"http://{Uri.EscapeDataString(r.Proxy.AuthToken)}:x@{r.Proxy.ProxyHost}:{r.Proxy.HttpProxyPort}";
 
     public static string FormatHttpsUrl(LockedResidentialResult r) =>
-        !string.IsNullOrWhiteSpace(r.Proxy.HttpsProxyUrl) ? r.Proxy.HttpsProxyUrl! : FormatHttpUrl(r);
+        $"https://{Uri.EscapeDataString(r.Proxy.AuthToken)}:x@{r.Proxy.Address().Authority}";
 
     public static string FormatCurl(LockedResidentialResult r) =>
         $"curl -x {FormatHttpsUrl(r)} https://my.ippure.com/v1/info";
@@ -53,10 +53,10 @@ public static class ProxyExporters
     /// </summary>
     public static string FormatShadowrocketNodeUri(LockedResidentialResult r)
     {
-        var raw = $"{r.Proxy.AuthToken}:x@{r.Proxy.ProxyHost}:{r.Proxy.HttpProxyPort}";
+        var raw = $"{r.Proxy.AuthToken}:x@{r.Proxy.Address().Host}:{r.Proxy.Address().Port}";
         var b64 = ToUrlSafeBase64NoPad(raw);
         var remark = Uri.EscapeDataString(BuildAsciiNodeName(r));
-        return $"http://{b64}?remarks={remark}";
+        return $"https://{b64}?remarks={remark}";
     }
 
     /// <summary>
@@ -72,12 +72,12 @@ public static class ProxyExporters
         $"sub://{ToUrlSafeBase64NoPad(subUrl)}?remarks=URHomeProxy";
 
     /// <summary>
-    /// Standard HTTP URI line (Shadowrocket / v2rayN / Nekobox subscription line)
+    /// Standard HTTPS URI line (Shadowrocket / v2rayN / Nekobox subscription line)
     /// </summary>
     public static string FormatUriLine(LockedResidentialResult r)
     {
         var remark = Uri.EscapeDataString(BuildNodeName(r));
-        return $"http://{Uri.EscapeDataString(r.Proxy.AuthToken)}:x@{r.Proxy.ProxyHost}:{r.Proxy.HttpProxyPort}#{remark}";
+        return $"{FormatHttpsUrl(r)}#{remark}";
     }
 
     public static string BuildBase64Subscription(LockedResidentialResult r) =>
@@ -85,12 +85,12 @@ public static class ProxyExporters
 
     public static string BuildBase64Subscription(IReadOnlyList<LockedResidentialResult> nodes)
     {
-        var lines = nodes.Select(FormatUriLine);
+        var lines = nodes.Select(FormatShadowrocketNodeUri);
         return Convert.ToBase64String(Encoding.UTF8.GetBytes(string.Join("\n", lines)));
     }
 
     /// <summary>
-    /// Clash / Mihomo / FlClash / Stash YAML config (tls MUST be false on URnetwork HTTP port 7xxx).
+    /// Clash / Mihomo / FlClash / Stash YAML config (HTTPS proxy).
     /// </summary>
     public static string BuildClashYaml(LockedResidentialResult r) =>
         BuildClashYaml([r]);
@@ -115,11 +115,11 @@ public static class ProxyExporters
             names.Add(name);
             sb.AppendLine($"  - name: \"{name}\"");
             sb.AppendLine("    type: http");
-            sb.AppendLine($"    server: {r.Proxy.ProxyHost}");
-            sb.AppendLine($"    port: {r.Proxy.HttpProxyPort}");
+            sb.AppendLine($"    server: {r.Proxy.Address().Host}");
+            sb.AppendLine($"    port: {r.Proxy.Address().Port}");
             sb.AppendLine($"    username: \"{r.Proxy.AuthToken}\"");
             sb.AppendLine("    password: \"x\"");
-            sb.AppendLine("    tls: false");
+            sb.AppendLine("    tls: true");
         }
 
         sb.AppendLine("proxy-groups:");
@@ -154,7 +154,7 @@ public static class ProxyExporters
     }
 
     public static string FormatSurgeLine(LockedResidentialResult r) =>
-        $"{BuildNodeName(r)} = http, {r.Proxy.ProxyHost}, {r.Proxy.HttpProxyPort}, username={r.Proxy.AuthToken}, password=x";
+        $"{BuildNodeName(r)} = https, {r.Proxy.Address().Host}, {r.Proxy.Address().Port}, username={r.Proxy.AuthToken}, password=x";
 
     public static string BuildSurgeConf(LockedResidentialResult r) =>
         BuildSurgeConf([r]);
@@ -180,10 +180,10 @@ public static class ProxyExporters
     }
 
     public static string FormatLoonLine(LockedResidentialResult r) =>
-        $"{BuildNodeName(r)} = http, {r.Proxy.ProxyHost}, {r.Proxy.HttpProxyPort}, {r.Proxy.AuthToken}, \"x\"";
+        $"{BuildNodeName(r)} = https, {r.Proxy.Address().Host}, {r.Proxy.Address().Port}, {r.Proxy.AuthToken}, \"x\"";
 
     public static string FormatQuantumultXLine(LockedResidentialResult r) =>
-        $"http={r.Proxy.ProxyHost}:{r.Proxy.HttpProxyPort}, username={r.Proxy.AuthToken}, password=x, over-tls=false, tag={BuildNodeName(r)}";
+        $"http={r.Proxy.Address().Host}:{r.Proxy.Address().Port}, username={r.Proxy.AuthToken}, password=x, over-tls=true, tls-verification=true, tag={BuildNodeName(r)}";
 
     public static string BuildSingBoxJson(LockedResidentialResult r) =>
         BuildSingBoxJson([r]);
@@ -197,10 +197,11 @@ public static class ProxyExporters
             {
                 type = "http",
                 tag = BuildNodeName(r),
-                server = r.Proxy.ProxyHost,
-                server_port = r.Proxy.HttpProxyPort,
+                server = r.Proxy.Address().Host,
+                server_port = r.Proxy.Address().Port,
                 username = r.Proxy.AuthToken,
-                password = "x"
+                password = "x",
+                tls = new { enabled = true, server_name = r.Proxy.Address().IdnHost }
             });
         }
         outbounds.Add(new { type = "direct", tag = "direct" });
@@ -327,8 +328,8 @@ public static class ProxyExporters
             ["node_name"] = BuildNodeName(r),
             ["ascii_node_name"] = BuildAsciiNodeName(r),
             ["https_url"] = FormatHttpsUrl(r),
-            ["http_url"] = FormatHttpUrl(r),
-            ["plain"] = FormatPlain(r),
+            ["http_url"] = r.Proxy.HttpProxyPort > 0 ? FormatHttpUrl(r) : "",
+            ["plain"] = r.Proxy.HttpProxyPort > 0 ? FormatPlain(r) : "",
             ["uri"] = FormatUriLine(r),
             ["shadowrocket_uri"] = srUri,
             ["shadowrocket_deeplink"] = srLink,

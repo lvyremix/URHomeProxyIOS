@@ -115,12 +115,17 @@ public final class VPNManager: ObservableObject {
         lastError = nil
         do {
             let mgr = try await ensureManager()
+            guard let endpoint = locked.proxy.tlsEndpoint else {
+                lastError = "缺少 HTTPS 地址，请重新优选节点"
+                return
+            }
             let proto = NETunnelProviderProtocol()
             proto.providerBundleIdentifier = AppGroupConfig.tunnelBundleId
-            proto.serverAddress = "\(locked.proxy.proxyHost):\(locked.proxy.httpProxyPort)"
+            proto.serverAddress = "URHomeProxy HTTPS"
             proto.providerConfiguration = [
-                "proxy_host": locked.proxy.proxyHost,
-                "proxy_port": locked.proxy.httpProxyPort,
+                "upstream_tls": true,
+                "proxy_host": endpoint.host,
+                "proxy_port": endpoint.port,
                 "auth_token": locked.proxy.authToken,
                 "locked_ip": locked.ip,
                 "country": locked.countryName,

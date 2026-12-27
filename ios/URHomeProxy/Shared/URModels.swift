@@ -132,6 +132,23 @@ public struct ProxyEndpoint: Codable, Hashable, Sendable {
     public let description: String?
     public let providerClientId: String?
 
+    // Preserve the signed hostname for both TLS certificate validation and SNI.
+    public var tlsEndpoint: (host: String, port: Int)? {
+        let base = proxyHost.lowercased()
+        guard !base.isEmpty, !authToken.isEmpty else { return nil }
+        if let raw = httpsProxyUrl, !raw.isEmpty {
+            guard let url = URLComponents(string: raw), url.scheme?.lowercased() == "https",
+                  let host = url.host?.lowercased(), host == base || host.hasSuffix("." + base),
+                  url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+                  url.path.isEmpty || url.path == "/" else { return nil }
+            let port = url.port ?? 443
+            guard (1...65535).contains(port) else { return nil }
+            return (host, port)
+        }
+        guard let port = httpsProxyPort, (1...65535).contains(port) else { return nil }
+        return (base, port)
+    }
+
     public var basicAuthHeader: String {
         let raw = Data("\(authToken):x".utf8).base64EncodedString()
         return "Basic \(raw)"

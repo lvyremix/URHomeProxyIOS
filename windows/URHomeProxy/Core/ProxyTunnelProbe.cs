@@ -54,10 +54,7 @@ public sealed class ProxyTunnelProbe : IProxyProbe
         var token = linkedCts.Token;
 
         var sw = Stopwatch.StartNew();
-        using var tcp = new TcpClient();
-        await tcp.ConnectAsync(proxy.ProxyHost, proxy.HttpProxyPort, token);
-
-        using var netStream = tcp.GetStream();
+        using var netStream = await HttpsUpstream.ConnectAsync(proxy, token);
         var connectReq = new StringBuilder()
             .Append($"CONNECT {targetHost}:443 HTTP/1.1\r\n")
             .Append($"Host: {targetHost}:443\r\n")
@@ -152,10 +149,7 @@ public sealed class ProxyTunnelProbe : IProxyProbe
         linkedCts.CancelAfter(timeout);
         var token = linkedCts.Token;
 
-        using var tcp = new TcpClient { NoDelay = true };
-        await tcp.ConnectAsync(proxy.ProxyHost, proxy.HttpProxyPort, token);
-
-        using var netStream = tcp.GetStream();
+        using var netStream = await HttpsUpstream.ConnectAsync(proxy, token);
         var connectReq =
             $"CONNECT {targetHost}:443 HTTP/1.1\r\n" +
             $"Host: {targetHost}:443\r\n" +

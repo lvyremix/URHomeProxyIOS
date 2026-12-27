@@ -152,7 +152,7 @@ a:hover{text-decoration:underline}
     <div class="brand">
       <div class="logo">UR</div>
       <div>
-        <h1>URHomeProxy 家宽优选代理 <span style="font-size:11px;font-weight:700;padding:2px 7px;border-radius:999px;background:var(--ac-soft);color:var(--ac)">v1.2.0</span></h1>
+        <h1>URHomeProxy 家宽优选代理 <span style="font-size:11px;font-weight:700;padding:2px 7px;border-radius:999px;background:var(--ac-soft);color:var(--ac)">v1.2.0 · HTTPS</span></h1>
         <small>满轮续筛询问 · AI/流媒体解锁检测 · 关键业务省流分流 · 多平台 Webhook · Windows &amp; iOS 全平台直连</small>
       </div>
     </div>
@@ -520,12 +520,13 @@ a:hover{text-decoration:underline}
               <button class="sm" onclick="openQrModal('shadowrocket')">扫码导入</button>
             </div>
             <div class="export-grid">
-              <button class="primary sm" onclick="openShadowrocket()">🚀 小火箭一键/扫码</button>
+              <button class="primary sm" onclick="openShadowrocket()">🚀 小火箭 HTTPS 一键/扫码</button>
               <button class="sm" onclick="openQrModal('sr_sub')">📦 小火箭订阅扫码</button>
               <button class="sm" onclick="openStashOrClash()">⚡ Stash / Clash 导入</button>
               <button class="sm" onclick="openWifiGuideModal()">📶 iPhone Wi-Fi / PAC</button>
               <button class="sm" onclick="copyExport('shadowrocket_uri')">📋 复制小火箭节点</button>
-              <button class="sm" onclick="copyExport('http_url')">📋 复制 HTTP 代理</button>
+              <button class="sm" onclick="copyExport('https_url')">📋 复制 HTTPS 代理</button>
+              <button class="sm" onclick="if(confirm('HTTP 代理认证信息未经 TLS 加密，确认复制？')) copyExport('http_url')">兼容模式 · 复制 HTTP</button>
               <button class="sm" onclick="copyExport('clash_yaml')">📋 复制 Clash YAML</button>
               <button class="sm" onclick="copyExport('surge_line')">📋 复制 Surge 节点</button>
               <button class="sm" onclick="copyExport('loon_line')">📋 复制 Loon 节点</button>
@@ -1696,8 +1697,8 @@ async function openQrModal(mode){
         currentQrDeepLink = ex.stash_deeplink || ex.clash_deeplink || '';
       } else {
         const uri = ex.shadowrocket_uri || ex.uri;
-        title.textContent = '🚀 小火箭 (Shadowrocket) 节点扫码';
-        desc.textContent = '打开 iPhone 小火箭左上角「扫一扫」直接识别（已改用 URL-Safe Base64 无截断格式，无需局域网直连即可导入）。';
+        title.textContent = '🚀 小火箭 (Shadowrocket) HTTPS 节点扫码';
+        desc.textContent = '使用小火箭扫一扫，导入后核对类型为 HTTPS，并保持证书验证开启。';
         inp.value = uri;
         canvas.innerHTML = QR.toSvg(uri, 240);
         currentQrDeepLink = ex.shadowrocket_deeplink || '';

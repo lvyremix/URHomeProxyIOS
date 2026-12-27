@@ -241,8 +241,8 @@ public final class LocalProxyBridge: @unchecked Sendable {
     }
 
     public static func start(upstream: ProxyEndpoint) async throws -> LocalProxyBridge {
-        guard let upPort = UInt16(exactly: upstream.httpProxyPort), upPort > 0 else {
-            throw URNetworkError.network("无效代理端口：\(upstream.httpProxyPort)")
+        guard let endpoint = upstream.tlsEndpoint, let upPort = UInt16(exactly: endpoint.port) else {
+            throw URNetworkError.network("缺少有效的 HTTPS 代理地址，请重新优选节点")
         }
 
         let listenFd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
@@ -312,7 +312,7 @@ public final class LocalProxyBridge: @unchecked Sendable {
             acceptSource: acceptSource,
             queue: queue,
             localPort: boundPort,
-            upstreamHost: upstream.proxyHost,
+            upstreamHost: endpoint.host,
             upstreamPort: upPort,
             authHeader: upstream.basicAuthHeader
         )
@@ -424,7 +424,7 @@ public final class LocalProxyBridge: @unchecked Sendable {
             client.close()
             return
         }
-        let upstream = NWConnection(host: NWEndpoint.Host(upstreamHost), port: upPort, using: .tcp)
+        let upstream = NWConnection(host: NWEndpoint.Host(upstreamHost), port: upPort, using: .tls)
         upstream.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
             switch state {
@@ -471,7 +471,7 @@ public final class LocalProxyBridge: @unchecked Sendable {
             client.close()
             return
         }
-        let upstream = NWConnection(host: NWEndpoint.Host(upstreamHost), port: upPort, using: .tcp)
+        let upstream = NWConnection(host: NWEndpoint.Host(upstreamHost), port: upPort, using: .tls)
         upstream.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
             switch state {

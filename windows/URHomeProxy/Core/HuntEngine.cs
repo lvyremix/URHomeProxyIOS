@@ -116,7 +116,7 @@ public sealed class HuntEngine
         if (active is null) return null;
 
         var req = criteria ?? new HuntRequest { CountryCode = "", RequireResidential = true };
-        Emit("inspect_started", "info", $"开始无损检测当前代理 {active.ProxyHost}:{active.HttpProxyPort}…");
+        Emit("inspect_started", "info", $"开始无损检测当前 HTTPS 代理…");
         var eval = await _analyzer.AnalyzeAsync(active, req, runAllDiagnostics: true, onStage: stage =>
         {
             Emit("stage", stage.Status == "pass" ? "ok" : stage.Status == "fail" ? "warn" : "info",
@@ -735,7 +735,7 @@ public sealed class HuntEngine
     {
         if (req.WarmupSeconds > 0)
         {
-            Emit("phase", "info", $"[{acc.Name}] 代理已建立 ({created.ProxyHost}:{created.HttpProxyPort})，预热 {req.WarmupSeconds} 秒…");
+            Emit("phase", "info", $"[{acc.Name}] HTTPS 代理已创建，预热 {req.WarmupSeconds} 秒…");
             await Task.Delay(TimeSpan.FromSeconds(req.WarmupSeconds), ct);
         }
 

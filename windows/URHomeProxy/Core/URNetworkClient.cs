@@ -621,23 +621,25 @@ public sealed class URNetworkClient : IURNetworkClient
         var httpUrl = hasResult ? NullIfEmpty(GetString(result, "http_proxy_url")) : null;
 
         // If auth-client only returned client_id (as sometimes happens), hydrate from /network/proxies
-        if (!string.IsNullOrEmpty(clientId) && (string.IsNullOrEmpty(host) || httpPort == 0 || string.IsNullOrEmpty(authToken)))
+        if (!string.IsNullOrEmpty(clientId) && (string.IsNullOrEmpty(host) || (httpsUrl is null && httpsPort is not > 0) || string.IsNullOrEmpty(authToken)))
         {
             var (proxies, _) = await ListProxiesAsync(token, ct);
             var matched = proxies.FirstOrDefault(p => p.ClientId == clientId);
-            if (matched is not null)
+            if (matched is not null && !string.IsNullOrWhiteSpace(matched.ProxyHost)
+                && !string.IsNullOrWhiteSpace(matched.AuthToken)
+                && (matched.HttpsProxyPort is > 0 || !string.IsNullOrWhiteSpace(matched.HttpsProxyUrl)))
             {
                 return matched with { ProviderClientId = providerClientId };
             }
         }
 
-        if (string.IsNullOrEmpty(clientId) || string.IsNullOrEmpty(host) || httpPort <= 0 || string.IsNullOrEmpty(authToken))
+        if (string.IsNullOrEmpty(clientId) || string.IsNullOrEmpty(host) || (httpsUrl is null && httpsPort is not > 0) || string.IsNullOrEmpty(authToken))
         {
             if (!string.IsNullOrEmpty(clientId))
             {
                 try { await RemoveClientAsync(token, clientId, ct); } catch { }
             }
-            throw new URNetworkApiException("创建代理成功但返回缺少连接字段（host/port/auth_token）", "api");
+            throw new URNetworkApiException("创建代理成功但返回缺少 HTTPS 连接字段，已阻止降级", "api");
         }
 
         return new ProxyEndpoint(

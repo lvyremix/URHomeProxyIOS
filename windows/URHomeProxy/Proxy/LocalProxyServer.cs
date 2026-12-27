@@ -41,6 +41,8 @@ public sealed class LocalProxyServer : IAsyncDisposable
 
     public SplitRouter Router => _router;
 
+    internal System.Security.Cryptography.X509Certificates.X509Certificate2? TestRoot { get; init; }
+
     public LocalProxyServer(SplitRouter router)
     {
         _router = router;
@@ -298,7 +300,7 @@ public sealed class LocalProxyServer : IAsyncDisposable
         }
 
         await clientStream.WriteAsync(new byte[] { 0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0 }, ct);
-        await RelayBidirectionalAsync(clientStream, target.GetStream(), ct);
+        await RelayBidirectionalAsync(clientStream, target, ct);
     }
 
     // ---- HTTP / HTTPS CONNECT ----
@@ -336,7 +338,7 @@ public sealed class LocalProxyServer : IAsyncDisposable
             }
 
             await clientStream.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 Connection Established\r\n\r\n"), ct);
-            var upStream = upstreamConn.GetStream();
+            var upStream = upstreamConn;
             if (leftover.Length > 0)
             {
                 await upStream.WriteAsync(leftover, ct);
@@ -368,12 +370,10 @@ public sealed class LocalProxyServer : IAsyncDisposable
                 return;
             }
 
-            // Forward plain HTTP request directly to upstream HTTP proxy with preemptive Proxy-Authorization
-            using var tcp = new TcpClient { NoDelay = true };
+            // Forward plain HTTP request directly to upstream HTTPS proxy with preemptive Proxy-Authorization
             using var dialCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             dialCts.CancelAfter(TimeSpan.FromSeconds(15));
-            await tcp.ConnectAsync(upstream.ProxyHost, upstream.HttpProxyPort, dialCts.Token);
-            var upStream = tcp.GetStream();
+            using var upStream = await HttpsUpstream.ConnectAsync(upstream, dialCts.Token, TestRoot);
 
             var sb = new StringBuilder();
             sb.Append($"{method} {targetUri} {version}\r\n");
@@ -427,7 +427,7 @@ public sealed class LocalProxyServer : IAsyncDisposable
         }
     }
 
-    private async Task<TcpClient?> DialTargetAsync(string targetHost, int targetPort, CancellationToken ct)
+    private async Task<Stream?> DialTargetAsync(string targetHost, int targetPort, CancellationToken ct)
     {
         var action = _router.Decide(targetHost);
         var upstream = _upstream;
@@ -441,7 +441,7 @@ public sealed class LocalProxyServer : IAsyncDisposable
             try
             {
                 await direct.ConnectAsync(targetHost, targetPort, dialCts.Token);
-                return direct;
+                return direct.GetStream();
             }
             catch
             {
@@ -452,11 +452,10 @@ public sealed class LocalProxyServer : IAsyncDisposable
 
         if (IsKillSwitchTripped || upstream is null) return null;
 
-        var proxyTcp = new TcpClient { NoDelay = true };
+        Stream? s = null;
         try
         {
-            await proxyTcp.ConnectAsync(upstream.ProxyHost, upstream.HttpProxyPort, dialCts.Token);
-            var s = proxyTcp.GetStream();
+            s = await HttpsUpstream.ConnectAsync(upstream, dialCts.Token, TestRoot);
             var formattedHost = targetHost.Contains(':') && !targetHost.StartsWith('[') ? $"[{targetHost}]" : targetHost;
             var connectReq =
                 $"CONNECT {formattedHost}:{targetPort} HTTP/1.1\r\n" +
@@ -473,7 +472,7 @@ public sealed class LocalProxyServer : IAsyncDisposable
             while (ms.Length < 8192)
             {
                 var n = await s.ReadAsync(one, dialCts.Token);
-                if (n == 0) { proxyTcp.Dispose(); return null; }
+                if (n == 0) { s?.Dispose(); return null; }
                 ms.WriteByte(one[0]);
                 var buf = ms.GetBuffer();
                 var len = (int)ms.Length;
@@ -484,23 +483,23 @@ public sealed class LocalProxyServer : IAsyncDisposable
             var statusLine = Encoding.Latin1.GetString(ms.ToArray()).Split("\r\n", 2)[0];
             if (!statusLine.Contains(" 200 ", StringComparison.Ordinal))
             {
-                proxyTcp.Dispose();
+                s?.Dispose();
                 return null;
             }
-            return proxyTcp;
+            return s;
         }
         catch
         {
-            proxyTcp.Dispose();
+            s?.Dispose();
             return null;
         }
     }
 
-    private async Task RelayBidirectionalAsync(NetworkStream clientStream, NetworkStream upstreamStream, CancellationToken ct)
+    private async Task RelayBidirectionalAsync(NetworkStream clientStream, Stream upstreamStream, CancellationToken ct)
     {
         using var relayCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
-        async Task CopyOneWay(NetworkStream src, NetworkStream dst, bool isUpload)
+        async Task CopyOneWay(Stream src, Stream dst, bool isUpload)
         {
             var buf = ArrayPool<byte>.Shared.Rent(32768);
             try
@@ -518,7 +517,12 @@ public sealed class LocalProxyServer : IAsyncDisposable
             finally
             {
                 ArrayPool<byte>.Shared.Return(buf);
-                try { dst.Socket.Shutdown(SocketShutdown.Send); } catch { }
+                try
+                {
+                    if (dst is NetworkStream socket) socket.Socket.Shutdown(SocketShutdown.Send);
+                    else if (dst is System.Net.Security.SslStream tls) await tls.ShutdownAsync();
+                }
+                catch { relayCts.Cancel(); }
             }
         }
 

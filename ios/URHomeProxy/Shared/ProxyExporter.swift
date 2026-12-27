@@ -20,25 +20,33 @@ public enum ProxyExporter {
     }
 
     public static func shadowrocketNodeUri(_ r: LockedResidentialResult) -> String {
-        let raw = "\(r.proxy.authToken):x@\(r.proxy.proxyHost):\(r.proxy.httpProxyPort)"
+        guard let ep = r.proxy.tlsEndpoint else { return "" }
+        let raw = "\(r.proxy.authToken):x@\(ep.host):\(ep.port)"
         let b64 = urlSafeBase64NoPad(raw)
         let remark = asciiNodeName(r).addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "URHome"
-        return "http://\(b64)?remarks=\(remark)"
+        return "https://\(b64)?remarks=\(remark)"
     }
 
     public static func shadowrocketDeepLink(_ r: LockedResidentialResult) -> URL? {
+        guard r.proxy.tlsEndpoint != nil else { return nil }
         return URL(string: "shadowrocket://add/\(shadowrocketNodeUri(r))")
     }
 
     public static func standardUriLine(_ r: LockedResidentialResult) -> String {
         let remark = nodeName(r).addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "URHome"
-        let tok = r.proxy.authToken.addingPercentEncoding(withAllowedCharacters: .urlUserAllowed) ?? r.proxy.authToken
-        return "http://\(tok):x@\(r.proxy.proxyHost):\(r.proxy.httpProxyPort)#\(remark)"
+        let address = httpsProxyUrl(r)
+        return address.isEmpty ? "" : "\(address)#\(remark)"
     }
 
     public static func httpsProxyUrl(_ r: LockedResidentialResult) -> String {
-        if let u = r.proxy.httpsProxyUrl, !u.isEmpty { return u }
-        return r.proxy.basicHttpUrl
+        guard let ep = r.proxy.tlsEndpoint else { return "" }
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = ep.host
+        components.port = ep.port
+        components.user = r.proxy.authToken
+        components.password = "x"
+        return components.string ?? ""
     }
 
     public static func clashYaml(_ r: LockedResidentialResult) -> String {
@@ -46,27 +54,34 @@ public enum ProxyExporter {
     }
 
     public static func surgeLine(_ r: LockedResidentialResult) -> String {
-        "\(nodeName(r)) = http, \(r.proxy.proxyHost), \(r.proxy.httpProxyPort), username=\(r.proxy.authToken), password=x"
+        guard let ep = r.proxy.tlsEndpoint else { return "" }
+        return "\(nodeName(r)) = https, \(ep.host), \(ep.port), username=\(r.proxy.authToken), password=x"
     }
 
     public static func loonLine(_ r: LockedResidentialResult) -> String {
-        "\(nodeName(r)) = http, \(r.proxy.proxyHost), \(r.proxy.httpProxyPort), \(r.proxy.authToken), \"x\""
+        guard let ep = r.proxy.tlsEndpoint else { return "" }
+        return "\(nodeName(r)) = https, \(ep.host), \(ep.port), \(r.proxy.authToken), \"x\""
     }
 
     public static func quantumultXLine(_ r: LockedResidentialResult) -> String {
-        "http=\(r.proxy.proxyHost):\(r.proxy.httpProxyPort), username=\(r.proxy.authToken), password=x, over-tls=false, tag=\(nodeName(r))"
+        guard let ep = r.proxy.tlsEndpoint else { return "" }
+        return "http=\(ep.host):\(ep.port), username=\(r.proxy.authToken), password=x, over-tls=true, tls-verification=true, tag=\(nodeName(r))"
     }
 
     public static func singBoxJson(_ nodes: [LockedResidentialResult]) -> String {
-        var outbounds: [[String: Any]] = nodes.map { r in
-            [
+        guard !nodes.isEmpty else { return "" }
+        var outbounds: [[String: Any]] = []
+        for r in nodes {
+            guard let ep = r.proxy.tlsEndpoint else { return "" }
+            outbounds.append([
                 "type": "http",
                 "tag": nodeName(r),
-                "server": r.proxy.proxyHost,
-                "server_port": r.proxy.httpProxyPort,
+                "server": ep.host,
+                "server_port": ep.port,
                 "username": r.proxy.authToken,
-                "password": "x"
-            ]
+                "password": "x",
+                "tls": ["enabled": true, "server_name": ep.host] as [String: Any]
+            ])
         }
         outbounds.append(["type": "direct", "tag": "direct"])
         let obj: [String: Any] = ["outbounds": outbounds]
@@ -80,7 +95,7 @@ public enum ProxyExporter {
     public static func clashYamlPool(_ nodes: [LockedResidentialResult]) -> String {
         guard !nodes.isEmpty else { return "" }
         var lines = [
-            "# URHomeProxy v1.1.1 多国家宽聚合配置",
+            "# URHomeProxy v1.2.2 HTTPS 多国家宽聚合配置",
             "mixed-port: 7890",
             "allow-lan: false",
             "mode: rule",
@@ -89,16 +104,17 @@ public enum ProxyExporter {
         ]
         var names: [String] = []
         for (idx, r) in nodes.enumerated() {
+            guard let ep = r.proxy.tlsEndpoint else { return "" }
             let n = nodes.count > 1 ? "\(nodeName(r))-\(idx + 1)" : nodeName(r)
             names.append(n)
             lines += [
                 "  - name: \"\(n)\"",
                 "    type: http",
-                "    server: \(r.proxy.proxyHost)",
-                "    port: \(r.proxy.httpProxyPort)",
+                "    server: \(ep.host)",
+                "    port: \(ep.port)",
                 "    username: \"\(r.proxy.authToken)\"",
                 "    password: \"x\"",
-                "    tls: false"
+                "    tls: true"
             ]
         }
         lines += [
@@ -133,11 +149,8 @@ public enum ProxyExporter {
     }
 
     public static func base64SubscriptionPool(_ nodes: [LockedResidentialResult]) -> String {
-        let lines = nodes.map { r in
-            let remark = nodeName(r).addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "URHome"
-            let tok = r.proxy.authToken.addingPercentEncoding(withAllowedCharacters: .urlUserAllowed) ?? r.proxy.authToken
-            return "http://\(tok):x@\(r.proxy.proxyHost):\(r.proxy.httpProxyPort)#\(remark)"
-        }
+        guard !nodes.isEmpty, nodes.allSatisfy({ $0.proxy.tlsEndpoint != nil }) else { return "" }
+        let lines = nodes.map { shadowrocketNodeUri($0) }
         return Data(lines.joined(separator: "\n").utf8).base64EncodedString()
     }
 }

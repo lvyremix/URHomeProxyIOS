@@ -359,9 +359,10 @@ public final class URNetworkClient: Sendable {
         let httpsPort = res?["https_proxy_port"] as? Int
         let authTok = (res?["auth_token"] as? String) ?? ""
 
-        if !cid.isEmpty && (host.isEmpty || httpPort == 0 || authTok.isEmpty) {
+        let hasTLS = (res?["https_proxy_url"] as? String)?.isEmpty == false || (1...65535).contains(httpsPort ?? 0)
+        if !cid.isEmpty && (host.isEmpty || !hasTLS || authTok.isEmpty) {
             let (list, _) = try await listProxies(token: token)
-            if let found = list.first(where: { $0.clientId == cid }) {
+            if let found = list.first(where: { $0.clientId == cid }), found.tlsEndpoint != nil {
                 return ProxyEndpoint(
                     clientId: found.clientId,
                     proxyHost: found.proxyHost,
@@ -376,9 +377,9 @@ public final class URNetworkClient: Sendable {
             }
         }
 
-        guard !cid.isEmpty, !host.isEmpty, httpPort > 0, !authTok.isEmpty else {
+        guard !cid.isEmpty, !host.isEmpty, hasTLS, !authTok.isEmpty else {
             if !cid.isEmpty { try? await removeClient(token: token, clientId: cid) }
-            throw URNetworkError.api("创建代理缺少必要连接字段")
+            throw URNetworkError.api("缺少 HTTPS 连接参数，已阻止 HTTP 降级")
         }
 
         return ProxyEndpoint(

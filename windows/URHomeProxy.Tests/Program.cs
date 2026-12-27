@@ -1,4 +1,7 @@
 using System.Net;
+using System.Net.Security;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Net.Sockets;
 using System.Text;
 using System.Xml.Linq;
@@ -233,7 +236,16 @@ await RunTest("LocalProxyServer injects upstream Proxy-Authorization for both HT
         }
     });
 
-    // Start a mock URnetwork authenticated HTTP CONNECT upstream proxy
+    // Ephemeral loopback trust only. No changes to the Windows certificate store.
+    using var key = RSA.Create(2048);
+    var request = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+    var san = new SubjectAlternativeNameBuilder();
+    san.AddIpAddress(IPAddress.Loopback);
+    request.CertificateExtensions.Add(san.Build());
+    request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+    using var generated = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(1));
+    using var cert = X509CertificateLoader.LoadPkcs12(generated.Export(X509ContentType.Pfx), (string?)null);
+    // Start a mock URnetwork authenticated HTTPS CONNECT upstream proxy
     var upListener = new TcpListener(IPAddress.Loopback, 0);
     upListener.Start();
     var upPort = ((IPEndPoint)upListener.LocalEndpoint).Port;
@@ -249,7 +261,8 @@ await RunTest("LocalProxyServer injects upstream Proxy-Authorization for both HT
             {
                 using (c)
                 {
-                    var s = c.GetStream();
+                    using var s = new SslStream(c.GetStream());
+                    await s.AuthenticateAsServerAsync(cert);
                     var buf = new byte[4096];
                     var n = await s.ReadAsync(buf, cts.Token);
                     var req = Encoding.ASCII.GetString(buf, 0, n);
@@ -259,6 +272,11 @@ await RunTest("LocalProxyServer injects upstream Proxy-Authorization for both HT
                         return;
                     }
                     Interlocked.Increment(ref authVerifiedCount);
+                    if (req.StartsWith("GET http://echo.residential.test/ "))
+                    {
+                        await s.WriteAsync("HTTP/1.1 204 No Content\r\n\r\n"u8.ToArray(), cts.Token);
+                        return;
+                    }
                     using var dst = new TcpClient();
                     await dst.ConnectAsync(IPAddress.Loopback, echoPort, cts.Token);
                     await s.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 Connection Established\r\n\r\n"), cts.Token);
@@ -269,12 +287,19 @@ await RunTest("LocalProxyServer injects upstream Proxy-Authorization for both HT
         }
     });
 
+    var endpoint = new ProxyEndpoint("c-live", "127.0.0.1", 1, upPort, "ur-live-token", null, null);
+    try
+    {
+        using var untrusted = await HttpsUpstream.ConnectAsync(endpoint, cts.Token);
+        throw new Exception("Untrusted upstream certificate accepted");
+    }
+    catch (System.Security.Authentication.AuthenticationException) { }
     var router = new SplitRouter();
     router.Configure("global");
-    await using var localProxy = new LocalProxyServer(router);
+    await using var localProxy = new LocalProxyServer(router) { TestRoot = cert };
     // Point upstream at mock URnetwork proxy, and test using a non-private domain target ("echo.residential.test")
     // Wait: SplitRouter keeps loopback direct, so connecting to target "echo.residential.test:443" forces Proxy route!
-    localProxy.SetUpstream(new ProxyEndpoint("c-live", "127.0.0.1", upPort, null, "ur-live-token", null, null), "73.1.2.3", "美国");
+    localProxy.SetUpstream(endpoint, "73.1.2.3", "美国");
     var localPort = GetFreeTcpPort();
     await localProxy.StartAsync(localPort, lanShare: false);
 
@@ -320,7 +345,16 @@ await RunTest("LocalProxyServer injects upstream Proxy-Authorization for both HT
         Assert(Encoding.UTF8.GetString(resp, 0, rn) == "ECHO:PING-SOCKS5", "SOCKS5 echo mismatch");
     }
 
-    Assert(authVerifiedCount == 2, $"Expected upstream to verify preemptive Basic auth twice, got {authVerifiedCount}");
+    using (var cli = new TcpClient())
+    {
+        await cli.ConnectAsync(IPAddress.Loopback, localPort, cts.Token);
+        var stream = cli.GetStream();
+        await stream.WriteAsync("GET http://echo.residential.test/ HTTP/1.1\r\nHost: echo.residential.test\r\n\r\n"u8.ToArray(), cts.Token);
+        var response = new byte[12];
+        await stream.ReadExactlyAsync(response, cts.Token);
+        Assert(Encoding.ASCII.GetString(response) == "HTTP/1.1 204", "HTTP over TLS failed");
+    }
+    Assert(authVerifiedCount == 3, $"Expected three authenticated TLS requests, got {authVerifiedCount}");
     var st = localProxy.GetStatus(false);
     Assert(st.TotalBytesUp > 0 && st.TotalBytesDown > 0, "Traffic counters should record bytes");
 
@@ -341,18 +375,25 @@ await RunTest("ProxyExporters generates valid Shadowrocket URL-Safe URI, Clash, 
 
     var exports = ProxyExporters.BuildAllExports(sample, "192.168.1.10", 18790, "http://192.168.1.10:18789/sub/tok123");
     var srUri = exports["shadowrocket_uri"];
-    Assert(srUri.StartsWith("http://") && srUri.Contains("?remarks=UR-US-"), $"Shadowrocket URI format invalid: {srUri}");
-    var b64Part = srUri["http://".Length..srUri.IndexOf('?')];
+    Assert(srUri.StartsWith("https://") && srUri.Contains("?remarks=UR-US-"), $"Shadowrocket URI format invalid: {srUri}");
+    var b64Part = srUri["https://".Length..srUri.IndexOf('?')];
     Assert(!b64Part.Contains('+') && !b64Part.Contains('/') && !b64Part.Contains('='), $"Shadowrocket Base64 must be URL-safe without padding: {b64Part}");
     Assert(exports["shadowrocket_deeplink"] == "shadowrocket://add/" + srUri, "Shadowrocket deep link format invalid");
     Assert(exports["shadowrocket_sub_qr"].StartsWith("sub://"), "Shadowrocket sub QR format invalid");
     Assert(exports["stash_deeplink"].StartsWith("stash://install-config?url="), "Stash deep link format invalid");
-    Assert(exports["clash_yaml"].Contains("tls: false") && exports["clash_yaml"].Contains("port: 7001"), "Clash YAML must include tls: false");
-    Assert(exports["surge_line"].Contains("= http, proxy1.bringyour.com, 7001"), "Surge format invalid");
-    Assert(exports["loon_line"].Contains("proxy1.bringyour.com, 7001, tok??>>~abc, \"x\""), "Loon format must quote password");
-    Assert(exports["qx_line"].StartsWith("http=proxy1.bringyour.com:7001") && exports["qx_line"].Contains("over-tls=false"), "QX format invalid");
-    Assert(exports["singbox_json"].Contains("\"server_port\": 7001"), "Sing-box format invalid");
+    Assert(exports["clash_yaml"].Contains("tls: true") && exports["clash_yaml"].Contains("port: 443"), "Clash YAML must include tls: true");
+    Assert(exports["surge_line"].Contains("= https, tok.proxy1.bringyour.com, 443"), "Surge format invalid");
+    Assert(exports["loon_line"].Contains("proxy1.bringyour.com, 443, tok??>>~abc, \"x\""), "Loon format must quote password");
+    Assert(exports["qx_line"].StartsWith("http=tok.proxy1.bringyour.com:443") && exports["qx_line"].Contains("over-tls=true"), "QX format invalid");
+    Assert(exports["singbox_json"].Contains("\"server_port\": 443"), "Sing-box format invalid");
 
+    Assert(exports["https_url"] == "https://tok%3F%3F%3E%3E~abc:x@tok.proxy1.bringyour.com", "Signed HTTPS address not preserved");
+    Assert(exports["http_url"].StartsWith("http://") && exports["http_url"].EndsWith(":7001"), "Explicit HTTP export missing");
+    Assert(exports["singbox_json"].Contains("\"enabled\": true"), "Sing-box TLS missing");
+    Assert(Encoding.UTF8.GetString(Convert.FromBase64String(ProxyExporters.BuildBase64Subscription(sample))) == srUri, "Subscription differs from QR");
+    var noTls = sample with { Proxy = sample.Proxy with { HttpsProxyUrl = null, HttpsProxyPort = null } };
+    try { ProxyExporters.FormatHttpsUrl(noTls); throw new Exception("Unexpected HTTP fallback"); }
+    catch (InvalidOperationException) { }
     var pac = ProxyExporters.BuildPacScript("192.168.1.10", 18790, true);
     Assert(pac.Contains("PROXY 192.168.1.10:18790"), "PAC should reference LAN proxy");
 
@@ -508,8 +549,8 @@ await RunTest("FavoriteStore deduplicates and ProxyExporters builds multi-node a
 
         var n1 = new LockedResidentialResult("id1", DateTimeOffset.UtcNow, "12.1.1.2", "US", "美国", "CA", "LA", "AT&T", "AT&T", "AS7018", 120, 95, true, true, "5/5",
             new ExitDiagnostics(false, false, false, true, false, 5, "Residential", "no", 5, 5, [], false, "whois.arin.net", "ATT"), new(),
-            new ProxyEndpoint("c1", "p1.ur.test", 7001, null, "tok1", null, null));
-        var n2 = n1 with { Id = "id2", Ip = "133.1.2.3", CountryCode = "JP", CountryName = "日本", Isp = "NTT", Proxy = new ProxyEndpoint("c2", "p2.ur.test", 7002, null, "tok2", null, null) };
+            new ProxyEndpoint("c1", "p1.ur.test", 7001, 7443, "tok1", null, null));
+        var n2 = n1 with { Id = "id2", Ip = "133.1.2.3", CountryCode = "JP", CountryName = "日本", Isp = "NTT", Proxy = new ProxyEndpoint("c2", "p2.ur.test", 7002, 7444, "tok2", null, null) };
 
         var clashPool = ProxyExporters.BuildClashYaml([n1, n2]);
         Assert(clashPool.Contains("UR-家宽自动优选") && clashPool.Contains("p1.ur.test") && clashPool.Contains("p2.ur.test"), "Aggregate Clash YAML missing nodes or url-test group");

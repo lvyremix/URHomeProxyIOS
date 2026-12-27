@@ -18,7 +18,7 @@ struct ContentView: View {
                 FavoritesSectionView()
                 LogsSectionView()
             }
-            .navigationTitle("URHomeProxy v1.2.1")
+            .navigationTitle("URHomeProxy v1.2.2")
             .sheet(isPresented: $showAuthSheet) { AuthSheetView() }
             .sheet(isPresented: $showCountryPicker) { CountryPickerSheet() }
             .sheet(isPresented: $showExportSheet) {
@@ -720,8 +720,13 @@ private struct ExportSheetView: View {
     var body: some View {
         NavigationStack {
             List {
-                exportRow(title: "小火箭节点链接 (URL-Safe Base64)", value: ProxyExporter.shadowrocketNodeUri(locked))
-                exportRow(title: "标准 HTTP Basic 代理地址", value: locked.proxy.basicHttpUrl)
+                exportRow(title: "小火箭 HTTPS 节点链接", value: ProxyExporter.shadowrocketNodeUri(locked))
+                exportRow(title: "HTTPS 代理地址", value: ProxyExporter.httpsProxyUrl(locked))
+                if locked.proxy.httpProxyPort > 0 {
+                    DisclosureGroup("兼容模式 · HTTP（认证信息未加密）") {
+                        exportRow(title: "HTTP 代理地址", value: locked.proxy.basicHttpUrl)
+                    }
+                }
                 exportRow(title: "标准节点 URI (含备注)", value: ProxyExporter.standardUriLine(locked))
                 exportRow(title: "完整 Clash / Stash YAML (\(max(1, pool.count)) 节点)", value: ProxyExporter.clashYamlPool(pool.isEmpty ? [locked] : pool))
                 exportRow(title: "Base64 聚合订阅", value: ProxyExporter.base64SubscriptionPool(pool.isEmpty ? [locked] : pool))
@@ -739,24 +744,28 @@ private struct ExportSheetView: View {
 
     @ViewBuilder
     private func exportRow(title: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(title).font(.subheadline.bold())
-                Spacer()
-                Button(copiedTag == title ? "已复制 ✓" : "复制") {
-                    #if canImport(UIKit)
-                    UIPasteboard.general.string = value
-                    #endif
-                    copiedTag = title
+        if value.isEmpty {
+            Text("\(title) 缺少有效的 HTTPS 地址，请重新优选节点").foregroundStyle(.secondary)
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(title).font(.subheadline.bold())
+                    Spacer()
+                    Button(copiedTag == title ? "已复制 ✓" : "复制") {
+                        #if canImport(UIKit)
+                        UIPasteboard.general.string = value
+                        #endif
+                        copiedTag = title
+                    }
+                    .buttonStyle(.bordered)
+                    .font(.caption)
                 }
-                .buttonStyle(.bordered)
-                .font(.caption)
+                Text(value)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(4)
             }
-            Text(value)
-                .font(.caption2.monospaced())
-                .foregroundStyle(.secondary)
-                .lineLimit(4)
+            .padding(.vertical, 4)
         }
-        .padding(.vertical, 4)
     }
 }
