@@ -10,6 +10,16 @@
 | iPhone / iPad 使用内置 VPN | [URHomeProxy-iOS-unsigned.ipa](https://github.com/lvyremix/URHomeProxyIOS/releases/download/v1.2.2/URHomeProxy-iOS-unsigned.ipa) | 未签名完整版，签名需支持 NetworkExtension |
 | Windows x64 | [URHomeProxy.exe](https://github.com/lvyremix/URHomeProxyIOS/releases/download/v1.2.2/URHomeProxy.exe) | 自包含单文件，下载后直接运行 |
 
+## LiveContainer 订阅源
+
+在 LiveContainer 打开「源 / Sources」，点右上角 **＋**，粘贴以下地址并确认添加。
+
+```text
+https://raw.githubusercontent.com/lvyremix/URHomeProxyIOS/main/apps.json
+```
+
+展开 **URHomeProxy**，选择 **URHomeProxy Lite** 安装。后续发布带有 Lite 安装包的正式版时，GitHub Actions 会更新订阅信息。在 LC 的源菜单点「刷新」即可查看新版，再手动安装。完整版请在 Releases 单独下载。
+
 ## v1.2.2 更新说明
 
 - **上游连接改用 HTTPS。** Windows 本地代理、iOS 完整版 VPN，以及两端的节点检测和测速都通过 TLS 连接上游代理，并校验证书。连接时优先使用服务端返回的 HTTPS 主机名和端口。

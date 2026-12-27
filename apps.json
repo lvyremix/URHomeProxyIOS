@@ -1,0 +1,32 @@
+{
+  "name": "URHomeProxy",
+  "identifier": "com.urhomeproxy.source",
+  "sourceURL": "https://raw.githubusercontent.com/lvyremix/URHomeProxyIOS/main/apps.json",
+  "iconURL": "https://raw.githubusercontent.com/lvyremix/URHomeProxyIOS/main/ios/URHomeProxy/URHomeProxy/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
+  "apps": [
+    {
+      "name": "URHomeProxy Lite",
+      "bundleIdentifier": "com.urhomeproxy.lite",
+      "developerName": "lvyremix",
+      "localizedDescription": "为 LiveContainer 提供住宅节点筛选、测速与小火箭配置导出，不含系统 VPN 扩展。",
+      "iconURL": "https://raw.githubusercontent.com/lvyremix/URHomeProxyIOS/main/ios/URHomeProxy/URHomeProxy/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
+      "version": "1.2.2",
+      "versionDate": "2026-12-27T00:00:00Z",
+      "versionDescription": "HTTPS 上游代理与证书验证，默认导出小火箭 HTTPS 节点。",
+      "downloadURL": "https://github.com/lvyremix/URHomeProxyIOS/releases/download/v1.2.2/URHomeProxy-iOS-LC-Lite.ipa",
+      "size": 821639,
+      "versions": [
+        {
+          "version": "1.2.2",
+          "buildVersion": "6",
+          "date": "2026-12-27T00:00:00Z",
+          "localizedDescription": "HTTPS 上游代理与证书验证，默认导出小火箭 HTTPS 节点。",
+          "downloadURL": "https://github.com/lvyremix/URHomeProxyIOS/releases/download/v1.2.2/URHomeProxy-iOS-LC-Lite.ipa",
+          "size": 821639,
+          "minOSVersion": "16.0"
+        }
+      ]
+    }
+  ],
+  "news": []
+}
