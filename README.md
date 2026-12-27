@@ -1,8 +1,31 @@
-# URHomeProxy · 全平台自动家宽优选与锁定代理（v1.2.0）
+# URHomeProxy v1.2.2 · 家宽节点优选与代理管理
 
-综合参考并融合了 [Muse-UR](https://github.com/a3974892-cmd/Muse-UR)、[urnetwork-desktop](https://github.com/kimlonger/urnetwork-desktop)、[urnetwork-reroll](https://github.com/giovannizhu/urnetwork-reroll) 与社区最新实践（`urnetwork/server` 最新官方协议、`ur-proxy-switcher`、`free-home-line`），打造面向 **Windows 电脑** 与 **iPhone / iPad (iOS 原生 SwiftUI + VPN)** 的一站式**自动家宽筛选、单出口防漂移锁定、多账号并发与防泄漏系统级代理**工具。
+在 Windows、iPhone 或 iPad 上筛选 URnetwork 住宅节点、检测出口 IP，并将配置导入小火箭等代理客户端。
 
----
+## [下载 v1.2.2](https://github.com/lvyremix/URHomeProxyIOS/releases/tag/v1.2.2)
+
+| 使用场景 | 安装包 | 说明 |
+| --- | --- | --- |
+| iPhone / iPad 使用 LiveContainer 或小火箭 | [URHomeProxy-iOS-LC-Lite.ipa](https://github.com/lvyremix/URHomeProxyIOS/releases/download/v1.2.2/URHomeProxy-iOS-LC-Lite.ipa) | 轻量版，可筛选和导出节点，不含系统 VPN 扩展 |
+| iPhone / iPad 使用内置 VPN | [URHomeProxy-iOS-unsigned.ipa](https://github.com/lvyremix/URHomeProxyIOS/releases/download/v1.2.2/URHomeProxy-iOS-unsigned.ipa) | 未签名完整版，签名需支持 NetworkExtension |
+| Windows x64 | [URHomeProxy.exe](https://github.com/lvyremix/URHomeProxyIOS/releases/download/v1.2.2/URHomeProxy.exe) | 自包含单文件，下载后直接运行 |
+
+## v1.2.2 更新说明
+
+- **上游连接改用 HTTPS。** Windows 本地代理、iOS 完整版 VPN，以及两端的节点检测和测速都通过 TLS 连接上游代理，并校验证书。连接时优先使用服务端返回的 HTTPS 主机名和端口。
+- **默认导出 HTTPS 节点。** 小火箭的单节点链接和 Base64 订阅已同步更新。Clash / Stash、Surge、Loon、Quantumult X 和 Sing-box 的导出配置也已启用 TLS。
+- **不自动降级到 HTTP。** 缺少有效的 HTTPS 地址或证书验证失败时，程序不会自动改用明文代理。若旧客户端只支持 HTTP，可在兼容模式下手动复制 HTTP 地址。该方式无法加密发往代理服务器的认证信息。
+
+**从旧版升级**  
+小火箭等客户端里已保存的 HTTP 节点不会自动变成 HTTPS。请重新导入节点或刷新订阅，确认节点类型为 HTTPS 并保持证书验证开启。使用 iOS 内置 VPN 的用户，请在主 App 内重新连接一次以更新配置。
+
+本次加密覆盖客户端到上游代理的连接。Windows 本地 HTTP / SOCKS5 监听端口和局域网订阅下载地址仍沿用原协议。请仅在可信网络中传输订阅，避免泄露节点凭据。
+
+[查看代码变更](https://github.com/lvyremix/URHomeProxyIOS/commit/9df2cd42682150ba77f94233feb5832851cab59a) · [iOS 双版本构建](https://github.com/lvyremix/URHomeProxyIOS/actions/runs/52039065386) · [Windows 测试与构建](https://github.com/lvyremix/URHomeProxyIOS/actions/runs/52039065407)
+
+## [v1.2.1 · iOS 热修复](https://github.com/lvyremix/URHomeProxyIOS/releases/tag/v1.2.1)
+
+修复部分真机启动本地探测代理时出现的 `NWError 22`。本地探测服务启动失败时，程序会释放代理槽位并停止本轮筛选，避免将正常节点误标为失效。
 
 ## v1.2.0 新功能亮点
 
@@ -32,11 +55,11 @@
    - 新增官方推荐的 **账号密码登录接口**（`POST /auth/login-with-password`，Windows & iOS 双端同步支持）。
    - 增强上游 `/auth/code-login` 与 `/account/api-key` 响应兼容（同时解析顶层与嵌套 `network.by_jwt` / `api_key` 对象），取消静默吞错并在失败时自动回退保留有效会话 JWT，API Key 输入自动清理引号与 `Bearer ` 前缀。
 2. **彻底修复全部 iPhone 导入与扫码功能**
-   - 小火箭（Shadowrocket）导入改用 **URL-Safe Base64（无 `=`、无 `/`）+ 紧凑 ASCII 备注**，区分「扫一扫纯节点 URI（`http://...`）」与「Safari 一键唤起（`shadowrocket://add/...`）」及「`sub://` 订阅扫码」。
+   - 小火箭（Shadowrocket）导入改用 **URL-Safe Base64（无 `=`、无 `/`）+ 紧凑 ASCII 备注**，区分「扫一扫纯节点 URI（v1.2.2 起使用 `https://...`）」与「Safari 一键唤起（`shadowrocket://add/...`）」及「`sub://` 订阅扫码」。
    - 内置纯 JS 离线二维码引擎升级至 **QR v1–v20（最高 858 字节，标准 4 模块静默区）**，不再因长 Token 生成失败。
    - Web 控制台默认监听局域网 `0.0.0.0:18789`（代理端口 `18790` 仍受局域网共享开关控制），优化真实物理网卡 IP 识别（过滤 Docker/Hyper-V/WSL/Tailscale/ZeroTier 等虚拟网卡）。
    - 修复 iPhone Safari HTTP 局域网下的**剪贴板复制失效**（预取导出缓存保持同步用户手势 + iOS 兼容降级与手动全选弹窗）。
-   - 移除普通 iPhone 无法安装的受监管 `.mobileconfig`，新增 **Stash / Clash / Surge / Loon / Quantumult X** 完整配置（补齐 iOS 端 Clash `rules:`、Loon 密码引号、QX `over-tls=false`）及 **iPhone Wi-Fi / PAC 指引弹窗**。
+   - 移除普通 iPhone 无法安装的受监管 `.mobileconfig`，新增 **Stash / Clash / Surge / Loon / Quantumult X** 完整配置（补齐 iOS 端 Clash `rules:`、Loon 密码引号、QX 的 TLS 设置，v1.2.2 起使用 `over-tls=true`）及 **iPhone Wi-Fi / PAC 指引弹窗**。
 3. **测试覆盖**：新增 DTO 反序列化、嵌套 auth/api-key 解析与 URL-Safe Base64 测试，Windows 自动化测试扩展至 **19 项全部通过**。
 
 ---
@@ -72,8 +95,8 @@
 │   │   ├── URHomeProxy.exe                    # 自包含单文件 Windows x64 程序（双击即用，Release 下载）
 │   │   └── 启动说明.txt
 │   └── ios/
-│       ├── URHomeProxy-iOS-unsigned.ipa       # 完整版（含内置系统 VPN 隧道，需 TrollStore 巨魔 / 付费开发者证书）
-│       ├── URHomeProxy-iOS-LC-Lite.ipa        # 轻量版（无 VPN 扩展/无特殊权限，LiveContainer / 免费自签零报错）
+│       ├── URHomeProxy-iOS-unsigned.ipa       # 完整版（含内置系统 VPN 隧道，需支持 NetworkExtension 的签名）
+│       ├── URHomeProxy-iOS-LC-Lite.ipa        # 轻量版（无 VPN 扩展/无特殊权限，LiveContainer / 免费自签）
 │       ├── URHomeProxy-iOS-XcodeProject.zip   # 方案 B：完整原生 SwiftUI + VPN 工程压缩包
 │       ├── build-ios-ipa.sh                   # macOS 一键编译打包双版本未签名 .ipa 脚本
 │       └── iOS构建与安装说明.md                # 云构建 .ipa 与真机安装指南
@@ -94,11 +117,15 @@
 ```
 
 ### iOS 端（生成 `.ipa`）
-- **LiveContainer / 免费 Apple ID 自签（推荐）**：下载 GitHub Release 中的 **`URHomeProxy-iOS-LC-Lite.ipa`**（无 `NetworkExtension` 权限与 `.appex` 扩展，导入零报错，锁定家宽后一键导入小火箭 / Clash / Surge / Loon）。
+- **LiveContainer / 免费 Apple ID 自签（推荐）**：下载 GitHub Release 中的 **`URHomeProxy-iOS-LC-Lite.ipa`**（无 `NetworkExtension` 权限与 `.appex` 扩展，锁定家宽后一键导入小火箭 / Clash / Surge / Loon）。
 - **TrollStore（巨魔）/ 付费开发者证书**：下载 **`URHomeProxy-iOS-unsigned.ipa`**（完整版，支持内置系统 VPN 隧道）。
 - **有 Mac**：解压 `dist/ios/URHomeProxy-iOS-XcodeProject.zip` 后执行 `./build-ios-ipa.sh`，或运行 `xcodegen generate && open URHomeProxy.xcodeproj`。
 
 ---
+
+## 参考项目
+
+[Muse-UR](https://github.com/a3974892-cmd/Muse-UR) · [urnetwork-desktop](https://github.com/kimlonger/urnetwork-desktop) · [urnetwork-reroll](https://github.com/giovannizhu/urnetwork-reroll) · [urnetwork/server](https://github.com/urnetwork/server) · ur-proxy-switcher · free-home-line
 
 ## 免责声明
 本项目为非官方社区工具，与 URnetwork 官方无隶属关系。请在遵守 URnetwork 服务条款及当地法律法规的前提下合理使用。
